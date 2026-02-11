@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Team Retro</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #1a1a1a; }
+        
+        .container { max-width: 1000px; margin: 0 auto; padding: 40px 20px; }
+        .auth-box { max-width: 400px; margin: 60px auto; padding: 40px; background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        
+        h1 { font-size: 32px; margin-bottom: 24px; }
+        h2 { font-size: 20px; margin-bottom: 16px; }
+        h3 { font-size: 16px; margin-bottom: 12px; }
+        
+        input, textarea, button { padding: 12px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; font-family: inherit; }
+        input, textarea { width: 100%; margin-bottom: 12px; }
+        button { background: #1a1a1a; color: white; border: none; cursor: pointer; font-weight: 500; }
+        button:hover { background: #333; }
+        button.secondary { background: #e0e0e0; color: #1a1a1a; }
+        button.secondary:hover { background: #d0d0d0; }
+        
+        .error { background: #ffcdd2; color: #c62828; padding: 12px; border-radius: 4px; margin-bottom: 16px; }
+        .success { background: #c8e6c9; color: #2e7d32; padding: 12px; border-radius: 4px; margin-bottom: 16px; }
+        
+        .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; }
+        .header-right { display: flex; gap: 12px; align-items: center; }
+        .btn-small { padding: 8px 12px; font-size: 12px; width: auto; }
+        .btn-link { background: none; color: #1a1a1a; border: none; cursor: pointer; text-decoration: underline; padding: 0; font-size: 14px; }
+        
+        /* Retro List */
+        .retro-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 20px; margin-bottom: 40px; }
+        .retro-card { background: white; padding: 24px; border-radius: 8px; cursor: pointer; transition: all 0.2s; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+        .retro-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,0.15); }
+        .retro-title { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+        .retro-meta { font-size: 12px; color: #999; }
+        
+        .create-retro { background: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
+        
+        /* Tabs */
+        .tab-buttons { display: flex; gap: 8px; margin-bottom: 24px; }
+        .tab-btn { padding: 10px 20px; background: #e0e0e0; border: 2px solid transparent; cursor: pointer; border-radius: 4px; font-weight: 500; }
+        .tab-btn.active { background: #1a1a1a; color: white; }
+        
+        /* Event List */
+        .event-list { display: grid; gap: 12px; margin-bottom: 24px; }
+        .event-card { background: white; padding: 16px; border-radius: 8px; cursor: pointer; transition: all 0.2s; border: 2px solid transparent; }
+        .event-card:hover { border-color: #1a1a1a; }
+        .event-card.ranked { border-color: #1a1a1a; background: #f5f5f5; }
+        .event-content { font-weight: 500; color: #1a1a1a; margin-bottom: 4px; }
+        .event-meta { font-size: 12px; color: #999; }
+        .rank-badge { display: inline-block; background: #1a1a1a; color: white; padding: 4px 12px; border-radius: 4px; font-size: 12px; font-weight: 600; margin-right: 8px; }
+        
+        .add-event { background: white; padding: 20px; border-radius: 8px; margin-bottom: 24px; }
+        
+        /* Results */
+        .result-card { background: white; padding: 16px; border-radius: 8px; margin-bottom: 12px; display: grid; grid-template-columns: 1fr auto; gap: 16px; }
+        .result-info { }
+        .result-title { font-weight: 600; color: #1a1a1a; margin-bottom: 4px; }
+        .result-meta { font-size: 12px; color: #999; margin-bottom: 4px; }
+        .result-score { text-align: right; }
+        .score-big { font-size: 28px; font-weight: 600; }
+        .score-label { font-size: 12px; color: #999; }
+        
+        .priority-badge { display: inline-block; background: #1a1a1a; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin-right: 8px; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        const API = '';
+        
+        // ====================================================================
+        // DRAGGABLE RANKING LIST
+        // ====================================================================
+        function DraggableRankList({ events, userVotes, onReorder, onDelete, retroId }) {
+            const [draggedId, setDraggedId] = useState(null);
+            const [overIdx, setOverIdx] = useState(null);
+            const [isSaving, setIsSaving] = useState(false);
+            
+            // Events that user is ranking, in order of current votes
+            const rankedEvents = events
+                .filter(e => userVotes[e.id])
+                .sort((a, b) => userVotes[a.id] - userVotes[b.id]);
+            
+            const saveRanking = async (newVotes) => {
+                setIsSaving(true);
+                const votes = Object.entries(newVotes).map(([eventId, rank]) => ({
+                    event_id: parseInt(eventId),
+                    rank
+                }));
+                
+                await fetch(`${API}/api/retros/${retroId}/votes`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ votes })
+                });
+                
+                setIsSaving(false);
+                onReorder(newVotes);
+            };
+            
+            const handleDragStart = (e, eventId) => {
+                setDraggedId(eventId);
+                e.dataTransfer.effectAllowed = 'move';
+            };
+            
+            const handleDragOver = (e) => {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+            };
+            
+            const handleDrop = (e, targetIdx) => {
+                e.preventDefault();
+                e.stopPropagation();
+                
+                if (!draggedId) {
+                    setOverIdx(null);
+                    setDraggedId(null);
+                    return;
+                }
+                
+                const dragIdx = rankedEvents.findIndex(ev => ev.id === draggedId);
+                if (dragIdx === -1) {
+                    setOverIdx(null);
+                    setDraggedId(null);
+                    return;
+                }
+                
+                if (dragIdx === targetIdx) {
+                    setOverIdx(null);
+                    setDraggedId(null);
+                    return;
+                }
+                
+                // Reorder array
+                const newList = [...rankedEvents];
+                const [draggedEvent] = newList.splice(dragIdx, 1);
+                newList.splice(targetIdx, 0, draggedEvent);
+                
+                // Create new votes map
+                const newVotes = {};
+                newList.forEach((ev, idx) => {
+                    newVotes[ev.id] = idx + 1;
+                });
+                
+                // Also preserve votes for unranked items
+                Object.keys(userVotes).forEach(eventId => {
+                    if (!newVotes[eventId]) {
+                        newVotes[eventId] = userVotes[eventId];
+                    }
+                });
+                
+                setDraggedId(null);
+                setOverIdx(null);
+                saveRanking(newVotes);
+            };
+            
+            const handleClickToAdd = (eventId) => {
+                const newVotes = { ...userVotes };
+                if (!newVotes[eventId]) {
+                    const maxRank = Math.max(...Object.values(newVotes).filter(v => v), 0);
+                    newVotes[eventId] = maxRank + 1;
+                    saveRanking(newVotes);
+                }
+            };
+            
+            const handleRemoveFromRanking = (eventId) => {
+                const newVotes = { ...userVotes };
+                delete newVotes[eventId];
+                saveRanking(newVotes);
+            };
+            
+            return (
+                <div>
+                    {/* Ranked items (draggable) */}
+                    {rankedEvents.length > 0 && (
+                        <div style={{ marginBottom: '24px' }}>
+                            <div style={{ display: 'grid', gap: '8px' }}>
+                                {rankedEvents.map((e, idx) => (
+                                    <div 
+                                        key={e.id}
+                                        onDragOver={handleDragOver}
+                                        onDrop={(evt) => handleDrop(evt, idx)}
+                                        onDragEnter={() => setOverIdx(idx)}
+                                        onDragLeave={() => setOverIdx(null)}
+                                        style={{
+                                            display: 'flex',
+                                            gap: '12px',
+                                            padding: '12px',
+                                            background: overIdx === idx ? '#c8e6c9' : (draggedId === e.id ? '#f0f0f0' : 'white'),
+                                            border: overIdx === idx ? '2px dashed #4caf50' : '2px solid #1a1a1a',
+                                            borderRadius: '4px',
+                                            cursor: 'grab',
+                                            opacity: draggedId === e.id ? 0.4 : 1,
+                                            transition: 'all 0.15s',
+                                            userSelect: 'none',
+                                            draggable: true
+                                        }}
+                                        draggable
+                                        onDragStart={() => setDraggedId(e.id)}
+                                        onDragEnd={() => {
+                                            setDraggedId(null);
+                                            setOverIdx(null);
+                                        }}
+                                    >
+                                        <div style={{
+                                            background: '#1a1a1a',
+                                            color: 'white',
+                                            width: '36px',
+                                            height: '36px',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            borderRadius: '4px',
+                                            fontWeight: '600',
+                                            flexShrink: 0,
+                                            fontSize: '16px'
+                                        }}>
+                                            {idx + 1}
+                                        </div>
+                                        <div style={{ flex: 1 }}>
+                                            <div style={{ fontWeight: '500', color: '#1a1a1a' }}>{e.text}</div>
+                                            <div style={{ fontSize: '12px', color: '#999', marginTop: '2px' }}>
+                                                by {e.username || 'unknown'}
+                                            </div>
+                                        </div>
+                                        <button
+                                            className="btn-small secondary"
+                                            onClick={() => handleRemoveFromRanking(e.id)}
+                                            style={{ marginBottom: 0 }}
+                                            disabled={isSaving}
+                                        >
+                                            Remove
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        </div>
+                    )}
+                    
+                    {/* Unranked events */}
+                    {events.length > rankedEvents.length && (
+                        <div>
+                            <div style={{ fontSize: '12px', fontWeight: '600', color: '#999', marginBottom: '12px' }}>
+                                Unranked Events (Click to Add)
+                            </div>
+                            <div style={{ display: 'grid', gap: '8px' }}>
+                                {events
+                                    .filter(e => !userVotes[e.id])
+                                    .map(e => (
+                                        <div
+                                            key={e.id}
+                                            onClick={() => !isSaving && handleClickToAdd(e.id)}
+                                            style={{
+                                                padding: '12px',
+                                                background: 'white',
+                                                border: '2px solid #ddd',
+                                                borderRadius: '4px',
+                                                cursor: isSaving ? 'wait' : 'pointer',
+                                                transition: 'all 0.2s',
+                                                opacity: isSaving ? 0.5 : 1
+                                            }}
+                                            onMouseEnter={(evt) => !isSaving && (evt.currentTarget.style.borderColor = '#1a1a1a')}
+                                            onMouseLeave={(evt) => evt.currentTarget.style.borderColor = '#ddd'}
+                                        >
+                                            <div style={{ fontWeight: '500', color: '#1a1a1a' }}>{e.text}</div>
+                                            <div style={{ fontSize: '12px', color: '#999', marginTop: '2px' }}>
+                                                by {e.username || 'unknown'} • {e.vote_count} votes
+                                            </div>
+                                        </div>
+                                    ))}
+                            </div>
+                        </div>
+                    )}
+                    
+                    {isSaving && (
+                        <div style={{ textAlign: 'center', color: '#999', fontSize: '12px', marginTop: '12px' }}>
+                            Saving...
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        
+        // ====================================================================
+        // AUTH
+        // ====================================================================
+        function Auth({ onLogin }) {
+            const [isLogin, setIsLogin] = useState(true);
+            const [username, setUsername] = useState('');
+            const [password, setPassword] = useState('');
+            const [error, setError] = useState('');
+            
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                setError('');
+                
+                const endpoint = isLogin ? '/api/login' : '/api/register';
+                const res = await fetch(`${API}${endpoint}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ username, password })
+                });
+                
+                const data = await res.json();
+                if (!res.ok) {
+                    setError(data.error);
+                    return;
+                }
+                
+                if (isLogin) {
+                    onLogin(data.user);
+                } else {
+                    setIsLogin(true);
+                    setError('Registration successful! Please login.');
+                    setPassword('');
+                }
+            };
+            
+            return (
+                <div className="auth-box">
+                    <h1>{isLogin ? 'Login' : 'Register'}</h1>
+                    {error && <div className={isLogin ? 'error' : 'success'}>{error}</div>}
+                    <form onSubmit={handleSubmit}>
+                        <input
+                            type="text"
+                            placeholder="Username"
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            required
+                        />
+                        <input
+                            type="password"
+                            placeholder="Password"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            required
+                        />
+                        <button type="submit">{isLogin ? 'Login' : 'Register'}</button>
+                        <button
+                            type="button"
+                            className="secondary"
+                            onClick={() => setIsLogin(!isLogin)}
+                            style={{ marginTop: '12px' }}
+                        >
+                            {isLogin ? 'Need an account?' : 'Already have an account?'}
+                        </button>
+                    </form>
+                </div>
+            );
+        }
+        
+        // ====================================================================
+        // MAIN APP
+        // ====================================================================
+        function App() {
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(true);
+            
+            useEffect(() => {
+                checkUser();
+            }, []);
+            
+            const checkUser = async () => {
+                const res = await fetch(`${API}/api/me`, { credentials: 'include' });
+                if (res.ok) {
+                    setUser(await res.json());
+                }
+                setLoading(false);
+            };
+            
+            const handleLogout = async () => {
+                await fetch(`${API}/api/logout`, { method: 'POST', credentials: 'include' });
+                setUser(null);
+            };
+            
+            if (loading) return <div className="container"><h1>Loading...</h1></div>;
+            if (!user) return <Auth onLogin={setUser} />;
+            
+            return <RetroList user={user} onLogout={handleLogout} />;
+        }
+        
+        // ====================================================================
+        // RETRO LIST (Landing Page)
+        // ====================================================================
+        function RetroList({ user, onLogout }) {
+            const [retros, setRetros] = useState([]);
+            const [newRetroTitle, setNewRetroTitle] = useState('');
+            const [currentRetro, setCurrentRetro] = useState(null);
+            
+            useEffect(() => {
+                loadRetros();
+            }, []);
+            
+            const loadRetros = async () => {
+                const res = await fetch(`${API}/api/retros`, { credentials: 'include' });
+                if (res.ok) setRetros(await res.json());
+            };
+            
+            const handleCreateRetro = async (e) => {
+                e.preventDefault();
+                if (!newRetroTitle.trim()) return;
+                
+                const res = await fetch(`${API}/api/retros`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ title: newRetroTitle })
+                });
+                
+                if (res.ok) {
+                    const data = await res.json();
+                    setNewRetroTitle('');
+                    loadRetros();
+                }
+            };
+            
+            if (currentRetro) {
+                return <RetroView retro={currentRetro} onBack={() => setCurrentRetro(null)} user={user} />;
+            }
+            
+            return (
+                <div className="container">
+                    <div className="header">
+                        <h1>Team Retros</h1>
+                        <div className="header-right">
+                            <span>{user.username}</span>
+                            <button className="btn-small secondary" onClick={onLogout}>Logout</button>
+                        </div>
+                    </div>
+                    
+                    <div className="create-retro">
+                        <h2>Create New Retro</h2>
+                        <form onSubmit={handleCreateRetro} style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '12px' }}>
+                            <input
+                                type="text"
+                                placeholder="e.g., Week of Feb 10"
+                                value={newRetroTitle}
+                                onChange={(e) => setNewRetroTitle(e.target.value)}
+                                style={{ marginBottom: 0 }}
+                            />
+                            <button type="submit">Create</button>
+                        </form>
+                    </div>
+                    
+                    {retros.length === 0 ? (
+                        <div style={{ color: '#999', padding: '40px', textAlign: 'center' }}>
+                            No retros yet. Create one above!
+                        </div>
+                    ) : (
+                        <div className="retro-grid">
+                            {retros.map(retro => (
+                                <div
+                                    key={retro.id}
+                                    className="retro-card"
+                                    onClick={() => setCurrentRetro(retro)}
+                                >
+                                    <div className="retro-title">{retro.title}</div>
+                                    <div className="retro-meta">
+                                        Created by {retro.creator || 'unknown'} • {new Date(retro.created_at).toLocaleDateString()}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        
+        // ====================================================================
+        // RETRO VIEW (Inside a retro)
+        // ====================================================================
+        function RetroView({ retro, onBack, user }) {
+            const [tab, setTab] = useState('vote');
+            const [events, setEvents] = useState([]);
+            const [results, setResults] = useState([]);
+            const [userVotes, setUserVotes] = useState({});
+            const [newEventText, setNewEventText] = useState('');
+            const [error, setError] = useState('');
+            const [isDragging, setIsDragging] = useState(false);
+            
+            // Current user's ranked events (in order)
+            const rankedEvents = events
+                .filter(e => userVotes[e.id])
+                .sort((a, b) => userVotes[a.id] - userVotes[b.id]);
+            
+            useEffect(() => {
+                loadData();
+                const interval = setInterval(loadData, 3000);
+                return () => clearInterval(interval);
+            }, [retro.id]);
+            
+            const loadData = async () => {
+                // Load events
+                const evRes = await fetch(`${API}/api/retros/${retro.id}/events`, { credentials: 'include' });
+                if (evRes.ok) setEvents(await evRes.json());
+                
+                // Load votes
+                const votesRes = await fetch(`${API}/api/retros/${retro.id}/votes`, { credentials: 'include' });
+                if (votesRes.ok) {
+                    const data = await votesRes.json();
+                    const voteMap = {};
+                    data.votes.forEach(v => voteMap[v.event_id] = v.rank);
+                    setUserVotes(voteMap);
+                }
+                
+                // Load results
+                const resRes = await fetch(`${API}/api/retros/${retro.id}/results`, { credentials: 'include' });
+                if (resRes.ok) {
+                    const data = await resRes.json();
+                    setResults(data.results);
+                }
+            };
+            
+            const handleAddEvent = async (e) => {
+                e.preventDefault();
+                setError('');
+                
+                if (!newEventText.trim()) {
+                    setError('Event text required');
+                    return;
+                }
+                
+                const res = await fetch(`${API}/api/retros/${retro.id}/events`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ text: newEventText })
+                });
+                
+                if (res.ok) {
+                    setNewEventText('');
+                    loadData();
+                } else {
+                    const data = await res.json();
+                    setError(data.error);
+                }
+            };
+            
+            const handleDeleteEvent = async (eventId) => {
+                if (!window.confirm('Delete this event?')) return;
+                
+                await fetch(`${API}/api/events/${eventId}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                loadData();
+            };
+            
+            return (
+                <div className="container">
+                    <div className="header">
+                        <div>
+                            <button className="btn-link" onClick={onBack}>← Back to Retros</button>
+                            <h1>{retro.title}</h1>
+                        </div>
+                    </div>
+                    
+                    {error && <div className="error">{error}</div>}
+                    
+                    {/* Tabs */}
+                    <div className="tab-buttons">
+                        <button
+                            className={`tab-btn ${tab === 'vote' ? 'active' : ''}`}
+                            onClick={() => setTab('vote')}
+                        >
+                            Vote
+                        </button>
+                        <button
+                            className={`tab-btn ${tab === 'results' ? 'active' : ''}`}
+                            onClick={() => setTab('results')}
+                        >
+                            Results
+                        </button>
+                    </div>
+                    
+                    {/* VOTE TAB */}
+                    {tab === 'vote' && (
+                        <div>
+                            {/* Add Event */}
+                            <div className="add-event">
+                                <h2>Add Event</h2>
+                                <form onSubmit={handleAddEvent} style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '12px' }}>
+                                    <input
+                                        type="text"
+                                        placeholder="What happened last week?"
+                                        value={newEventText}
+                                        onChange={(e) => setNewEventText(e.target.value)}
+                                        style={{ marginBottom: 0 }}
+                                    />
+                                    <button type="submit">Add</button>
+                                </form>
+                            </div>
+                            
+                            {/* Your Ranking - Draggable List */}
+                            <div style={{ background: 'white', padding: '20px', borderRadius: '8px', marginBottom: '24px' }}>
+                                <h2>Your Ranking (Drag to Reorder)</h2>
+                                {events.length === 0 ? (
+                                    <div style={{ color: '#999', padding: '20px' }}>
+                                        Add events above to start ranking.
+                                    </div>
+                                ) : (
+                                    <DraggableRankList
+                                        events={events}
+                                        userVotes={userVotes}
+                                        retroId={retro.id}
+                                        onReorder={setUserVotes}
+                                        onDelete={handleDeleteEvent}
+                                    />
+                                )}
+                            </div>
+                        </div>
+                    )}
+                    
+                    {/* RESULTS TAB */}
+                    {tab === 'results' && (
+                        <div>
+                            <h2>Team Priority</h2>
+                            <p style={{ color: '#666', marginBottom: '20px' }}>
+                                Sorted by total rank (lower = higher priority)
+                            </p>
+                            
+                            {results.length === 0 ? (
+                                <div style={{ color: '#999', padding: '20px' }}>
+                                    No votes yet.
+                                </div>
+                            ) : (
+                                results.map((r, idx) => (
+                                    <div key={r.id} className="result-card">
+                                        <div className="result-info">
+                                            <div className="result-title">
+                                                <span className="priority-badge">#{idx + 1}</span>
+                                                {r.text}
+                                            </div>
+                                            <div className="result-meta">
+                                                Submitted by {r.submitted_by || 'unknown'}
+                                            </div>
+                                            <div className="result-meta">
+                                                {r.vote_count} votes • Avg rank: {r.avg_rank}
+                                            </div>
+                                        </div>
+                                        <div className="result-score">
+                                            <div className="score-big">{r.total_rank}</div>
+                                            <div className="score-label">Total Score</div>
+                                        </div>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
