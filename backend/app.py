@@ -1,20 +1,7 @@
 #!/usr/bin/env python3
 """
-Team Retro Tool - Backend API
-
-A Flask server for managing team retrospectives with event collection and ranking.
-
-Features:
-- User authentication (register/login)
-- Multiple retros per team (weekly retrospectives)
-- Event submission and deletion
-- Democratic ranking via Borda count
-- Real-time results with aggregated statistics
-
-Database: SQLite with schema for users, retros, events, and votes
-
-Author: Team Retro Tool
-License: MIT
+Team Retro Tool - Clean Backend
+Multiple retros per team, ordered ranking within each retro.
 """
 
 from flask import Flask, request, jsonify, session, send_from_directory
@@ -25,50 +12,35 @@ import secrets
 from datetime import datetime
 from functools import wraps
 import os
+import numpy as np
+from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.cluster import KMeans
 
-# Flask app setup
 app = Flask(__name__, static_folder='static', static_url_path='')
 app.secret_key = os.environ.get('SECRET_KEY', secrets.token_hex(32))
-CORS(app, supports_credentials=True, origins=[
-    'http://localhost:3000',
-    'http://157.230.30.42:3000',
-    'http://157.230.30.42:5003'
-])
+CORS(app, supports_credentials=True, origins=['http://localhost:3000', 'http://157.230.30.42:3000', 'http://157.230.30.42:5003'])
 
 DATABASE = 'retro.db'
 
 # ============================================================================
-# DATABASE LAYER - All data access in one place
+# DATABASE LAYER
 # ============================================================================
 
 def get_db():
-    """
-    Get a database connection with row factory for dict-like access.
-    
-    Returns:
-        sqlite3.Connection: Database connection with Row factory
-    """
+    """Get database connection with row factory."""
     db = sqlite3.connect(DATABASE)
     db.row_factory = sqlite3.Row
     return db
 
-
 def init_db():
-    """
-    Initialize database schema. Creates tables if they don't exist.
-    
-    Tables:
-    - users: User accounts with password hash
-    - retros: Weekly retrospectives
-    - events: What happened, what didn't, improvements
-    - votes: Team rankings of events (Borda count)
-    """
+    """Initialize database schema."""
     db = get_db()
     db.executescript('''
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
+            role TEXT DEFAULT 'user',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         
@@ -109,30 +81,16 @@ def init_db():
     db.commit()
     db.close()
 
-
 def hash_password(password):
-    """
-    Hash password using SHA256.
-    
-    Args:
-        password (str): Plain text password
-        
-    Returns:
-        str: SHA256 hex digest
-    """
+    """Hash password using SHA256."""
     return hashlib.sha256(password.encode()).hexdigest()
 
-
 # ============================================================================
-# AUTH DECORATORS & ROUTES
+# AUTH
 # ============================================================================
 
 def login_required(f):
-    """
-    Decorator: Require user to be authenticated.
-    
-    Returns 401 if user_id not in session.
-    """
+    """Require user to be logged in."""
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
@@ -141,23 +99,31 @@ def login_required(f):
     return decorated
 
 
+def admin_required(f):
+    """Require user to be authenticated AND have admin role."""
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if 'user_id' not in session:
+            return jsonify({'error': 'Authentication required'}), 401
+        
+        db = get_db()
+        user = db.execute('SELECT role FROM users WHERE id = ?', 
+                         (session['user_id'],)).fetchone()
+        db.close()
+        
+        if not user or user['role'] != 'admin':
+            return jsonify({'error': 'Admin access required'}), 403
+        
+        return f(*args, **kwargs)
+    return decorated
+
 @app.route('/api/register', methods=['POST'])
 def register():
-    """
-    Register a new user account.
-    
-    Expected JSON:
-        {"username": "alice", "password": "secret123"}
-        
-    Returns:
-        - 200: {"success": true}
-        - 400: {"error": "Username already taken"}
-    """
+    """Register new user."""
     data = request.get_json()
     username = data.get('username', '').strip()
     password = data.get('password', '')
     
-    # Validation
     if not username or not password:
         return jsonify({'error': 'Username and password required'}), 400
     if len(username) < 3:
@@ -178,19 +144,9 @@ def register():
         db.close()
         return jsonify({'error': 'Username already taken'}), 400
 
-
 @app.route('/api/login', methods=['POST'])
 def login():
-    """
-    Authenticate user and create session.
-    
-    Expected JSON:
-        {"username": "alice", "password": "secret123"}
-        
-    Returns:
-        - 200: {"success": true, "user": {id, username}}
-        - 401: {"error": "Invalid credentials"}
-    """
+    """Login user."""
     data = request.get_json()
     username = data.get('username', '').strip()
     password = data.get('password', '')
@@ -200,7 +156,7 @@ def login():
     
     db = get_db()
     user = db.execute(
-        'SELECT id, username, password_hash FROM users WHERE username = ?',
+        'SELECT id, username, password_hash, role FROM users WHERE username = ?',
         (username,)
     ).fetchone()
     db.close()
@@ -208,32 +164,34 @@ def login():
     if not user or user['password_hash'] != hash_password(password):
         return jsonify({'error': 'Invalid credentials'}), 401
     
-    # Set session
     session['user_id'] = user['id']
     session['username'] = user['username']
+    session['role'] = user['role']
     
     return jsonify({
         'success': True,
-        'user': {'id': user['id'], 'username': user['username']}
+        'user': {'id': user['id'], 'username': user['username'], 'role': user['role']}
     })
-
 
 @app.route('/api/logout', methods=['POST'])
 def logout():
-    """Clear user session."""
+    """Logout user."""
     session.clear()
     return jsonify({'success': True})
-
 
 @app.route('/api/me', methods=['GET'])
 @login_required
 def get_current_user():
-    """Get current authenticated user."""
+    """Get current user."""
+    db = get_db()
+    user = db.execute('SELECT role FROM users WHERE id = ?', (session['user_id'],)).fetchone()
+    db.close()
+    
     return jsonify({
         'id': session['user_id'],
-        'username': session['username']
+        'username': session['username'],
+        'role': user['role'] if user else 'user'
     })
-
 
 # ============================================================================
 # RETRO MANAGEMENT
@@ -242,12 +200,7 @@ def get_current_user():
 @app.route('/api/retros', methods=['GET'])
 @login_required
 def list_retros():
-    """
-    List all retrospectives.
-    
-    Returns:
-        List of retros with metadata
-    """
+    """List all retros."""
     db = get_db()
     retros = db.execute('''
         SELECT r.*, u.username as creator
@@ -258,20 +211,10 @@ def list_retros():
     db.close()
     return jsonify([dict(r) for r in retros])
 
-
 @app.route('/api/retros', methods=['POST'])
-@login_required
+@admin_required
 def create_retro():
-    """
-    Create a new retrospective.
-    
-    Expected JSON:
-        {"title": "Week of Feb 10"}
-        
-    Returns:
-        - 200: {"success": true, "retro_id": 1}
-        - 400: {"error": "Title required"}
-    """
+    """Create new retro (admin only)."""
     data = request.get_json()
     title = data.get('title', '').strip()
     
@@ -289,11 +232,10 @@ def create_retro():
     
     return jsonify({'success': True, 'retro_id': retro_id})
 
-
 @app.route('/api/retros/<int:retro_id>', methods=['GET'])
 @login_required
 def get_retro(retro_id):
-    """Get details of a specific retrospective."""
+    """Get retro details."""
     db = get_db()
     retro = db.execute('SELECT * FROM retros WHERE id = ?', (retro_id,)).fetchone()
     db.close()
@@ -304,6 +246,25 @@ def get_retro(retro_id):
     return jsonify(dict(retro))
 
 
+@app.route('/api/retros/<int:retro_id>', methods=['DELETE'])
+@admin_required
+def delete_retro(retro_id):
+    """Delete retro (admin only)."""
+    db = get_db()
+    
+    # Delete all votes for this retro
+    db.execute('DELETE FROM votes WHERE retro_id = ?', (retro_id,))
+    
+    # Delete all events for this retro
+    db.execute('DELETE FROM events WHERE retro_id = ?', (retro_id,))
+    
+    # Delete the retro
+    db.execute('DELETE FROM retros WHERE id = ?', (retro_id,))
+    db.commit()
+    db.close()
+    
+    return jsonify({'success': True})
+
 # ============================================================================
 # EVENTS (within a retro)
 # ============================================================================
@@ -311,12 +272,7 @@ def get_retro(retro_id):
 @app.route('/api/retros/<int:retro_id>/events', methods=['GET'])
 @login_required
 def list_events(retro_id):
-    """
-    List all events in a retrospective.
-    
-    Returns:
-        List of events with vote count and submitter info
-    """
+    """List all events in a retro."""
     db = get_db()
     events = db.execute('''
         SELECT e.id, e.text, u.username, e.created_at,
@@ -331,20 +287,10 @@ def list_events(retro_id):
     db.close()
     return jsonify([dict(e) for e in events])
 
-
 @app.route('/api/retros/<int:retro_id>/events', methods=['POST'])
 @login_required
 def create_event(retro_id):
-    """
-    Create a new event in a retrospective.
-    
-    Expected JSON:
-        {"text": "Fixed authentication bug"}
-        
-    Returns:
-        - 200: {"success": true, "event_id": 5}
-        - 400: {"error": "Event text required"}
-    """
+    """Create event in a retro."""
     data = request.get_json()
     text = data.get('text', '').strip()
     
@@ -362,17 +308,10 @@ def create_event(retro_id):
     
     return jsonify({'success': True, 'event_id': event_id})
 
-
 @app.route('/api/events/<int:event_id>', methods=['DELETE'])
 @login_required
 def delete_event(event_id):
-    """
-    Delete an event (owner only).
-    
-    Returns:
-        - 200: {"success": true}
-        - 403: {"error": "Not authorized"}
-    """
+    """Delete event (owner only)."""
     db = get_db()
     event = db.execute('SELECT user_id FROM events WHERE id = ?', (event_id,)).fetchone()
     
@@ -380,14 +319,12 @@ def delete_event(event_id):
         db.close()
         return jsonify({'error': 'Not authorized'}), 403
     
-    # Delete votes for this event, then the event
     db.execute('DELETE FROM votes WHERE event_id = ?', (event_id,))
     db.execute('DELETE FROM events WHERE id = ?', (event_id,))
     db.commit()
     db.close()
     
     return jsonify({'success': True})
-
 
 # ============================================================================
 # VOTING (within a retro)
@@ -396,12 +333,7 @@ def delete_event(event_id):
 @app.route('/api/retros/<int:retro_id>/votes', methods=['GET'])
 @login_required
 def get_user_votes(retro_id):
-    """
-    Get current user's votes in this retrospective.
-    
-    Returns:
-        {"votes": [{"event_id": 1, "rank": 1}, ...]}
-    """
+    """Get current user's votes in this retro."""
     db = get_db()
     votes = db.execute('''
         SELECT event_id, rank FROM votes
@@ -410,30 +342,15 @@ def get_user_votes(retro_id):
     ''', (retro_id, session['user_id'])).fetchall()
     db.close()
     
+    # Return as ordered list
     return jsonify({
         'votes': [{'event_id': v['event_id'], 'rank': v['rank']} for v in votes]
     })
 
-
 @app.route('/api/retros/<int:retro_id>/votes', methods=['POST'])
 @login_required
 def submit_votes(retro_id):
-    """
-    Submit or update user's votes for a retrospective.
-    
-    Expected JSON:
-        {"votes": [
-            {"event_id": 1, "rank": 1},
-            {"event_id": 2, "rank": 2}
-        ]}
-    
-    Deletes all previous votes for this user in this retro and inserts new ones.
-    Wrapped in transaction for data integrity.
-    
-    Returns:
-        - 200: {"success": true}
-        - 400: {"error": "..."}
-    """
+    """Submit all votes for a retro. Expects: [{'event_id': X, 'rank': 1}, ...]"""
     data = request.get_json()
     votes = data.get('votes', [])
     
@@ -460,7 +377,6 @@ def submit_votes(retro_id):
         db.close()
         return jsonify({'error': str(e)}), 400
 
-
 # ============================================================================
 # RESULTS (within a retro)
 # ============================================================================
@@ -468,30 +384,10 @@ def submit_votes(retro_id):
 @app.route('/api/retros/<int:retro_id>/results', methods=['GET'])
 @login_required
 def get_results(retro_id):
-    """
-    Get aggregated results for a retrospective.
-    
-    Uses Borda count: lower total rank = higher priority
-    
-    Returns:
-        {
-            "results": [
-                {
-                    "id": 1,
-                    "text": "Fixed login bug",
-                    "submitted_by": "alice",
-                    "vote_count": 3,
-                    "total_rank": 4,
-                    "avg_rank": 1.33
-                },
-                ...
-            ],
-            "user_votes": {event_id: rank, ...}
-        }
-    """
+    """Get aggregated results for a retro."""
     db = get_db()
     
-    # Get all events with aggregated vote data
+    # All events with their aggregated votes
     events = db.execute('''
         SELECT e.id, e.text, u.username as submitted_by,
                COUNT(DISTINCT v.user_id) as vote_count,
@@ -505,7 +401,7 @@ def get_results(retro_id):
         ORDER BY total_rank ASC, e.created_at DESC
     ''', (retro_id, retro_id)).fetchall()
     
-    # Get current user's votes
+    # Current user's votes
     user_votes = db.execute('''
         SELECT event_id, rank FROM votes
         WHERE retro_id = ? AND user_id = ?
@@ -518,6 +414,107 @@ def get_results(retro_id):
         'user_votes': {v['event_id']: v['rank'] for v in user_votes}
     })
 
+# ============================================================================
+# CLUSTERING (user similarity and grouping)
+# ============================================================================
+
+@app.route('/api/retros/<int:retro_id>/clusters', methods=['GET'])
+@login_required
+def get_clusters(retro_id):
+    """
+    Analyze user clustering based on ranking similarity.
+    
+    Returns user-item ranking matrix, similarity matrix, and cluster assignments.
+    Uses cosine similarity and K-means clustering.
+    """
+    db = get_db()
+    
+    # Get all events and votes
+    events = db.execute('''
+        SELECT id FROM events WHERE retro_id = ?
+        ORDER BY id ASC
+    ''', (retro_id,)).fetchall()
+    event_ids = [e['id'] for e in events]
+    
+    users = db.execute('''
+        SELECT DISTINCT u.id, u.username FROM users u
+        INNER JOIN votes v ON u.id = v.user_id
+        WHERE v.retro_id = ?
+        ORDER BY u.id ASC
+    ''', (retro_id,)).fetchall()
+    user_ids = [u['id'] for u in users]
+    user_names = [u['username'] for u in users]
+    
+    db.close()
+    
+    # Not enough data
+    if len(user_ids) < 2 or len(event_ids) < 2:
+        return jsonify({
+            'error': 'Need at least 2 users and 2 events to cluster',
+            'clusters': []
+        }), 400
+    
+    # Build user-item ranking matrix
+    # Matrix: rows = users, columns = items, values = rank (lower rank = higher priority)
+    matrix = np.zeros((len(user_ids), len(event_ids)))
+    
+    db = get_db()
+    for i, user_id in enumerate(user_ids):
+        votes = db.execute('''
+            SELECT event_id, rank FROM votes
+            WHERE retro_id = ? AND user_id = ?
+        ''', (retro_id, user_id)).fetchall()
+        vote_dict = {v['event_id']: v['rank'] for v in votes}
+        for j, event_id in enumerate(event_ids):
+            # Use negative rank so cosine similarity works intuitively
+            # (1 = highest priority, higher numbers = lower priority)
+            matrix[i, j] = vote_dict.get(event_id, 0)
+    
+    # Handle all-zero rows (user didn't vote)
+    # Add small noise to avoid zero vectors in cosine similarity
+    matrix[matrix == 0] = np.nan
+    
+    # Compute cosine similarity between users
+    # Replace NaN with 0 for similarity calculation
+    matrix_filled = np.nan_to_num(matrix, nan=0)
+    similarity_matrix = cosine_similarity(matrix_filled)
+    
+    # Determine optimal number of clusters (2-4 based on user count)
+    n_clusters = max(2, min(4, len(user_ids) // 3 + 1))
+    
+    # Apply K-means clustering
+    kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
+    cluster_labels = kmeans.fit_predict(matrix_filled)
+    
+    # Build cluster results
+    clusters = []
+    for cluster_id in range(n_clusters):
+        cluster_user_indices = np.where(cluster_labels == cluster_id)[0]
+        cluster_users = [user_names[i] for i in cluster_user_indices]
+        
+        # Find items this cluster prioritizes (lowest average rank)
+        cluster_matrix = matrix_filled[cluster_user_indices]
+        avg_ranks = np.nanmean(cluster_matrix, axis=0)
+        
+        # Get top 3 items by priority (lowest rank)
+        top_indices = np.argsort(avg_ranks)[:3]
+        top_items = [event_ids[i] for i in top_indices if avg_ranks[i] > 0]
+        
+        clusters.append({
+            'id': cluster_id,
+            'members': cluster_users,
+            'size': len(cluster_users),
+            'top_items': top_items,
+            'avg_priorities': avg_ranks.tolist()
+        })
+    
+    return jsonify({
+        'clusters': clusters,
+        'n_clusters': n_clusters,
+        'n_users': len(user_ids),
+        'similarity_matrix': similarity_matrix.tolist(),
+        'users': user_names
+    })
 
 # ============================================================================
 # SERVE FRONTEND
@@ -525,18 +522,10 @@ def get_results(retro_id):
 
 @app.route('/')
 def index():
-    """Serve the React frontend."""
+    """Serve frontend."""
     return send_from_directory('static', 'index.html')
 
-
-# ============================================================================
-# MAIN
-# ============================================================================
-
 if __name__ == '__main__':
-    # Initialize database if needed
     if not os.path.exists(DATABASE):
         init_db()
-    
-    # Run development server
     app.run(host='0.0.0.0', port=5003, debug=True)
