@@ -75,8 +75,26 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
         
+        CREATE TABLE IF NOT EXISTS five_whys (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            retro_id INTEGER NOT NULL,
+            event_id INTEGER NOT NULL,
+            conducted_by INTEGER NOT NULL,
+            why1 TEXT,
+            why2 TEXT,
+            why3 TEXT,
+            why4 TEXT,
+            why5 TEXT,
+            actions TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (retro_id) REFERENCES retros(id),
+            FOREIGN KEY (event_id) REFERENCES events(id),
+            FOREIGN KEY (conducted_by) REFERENCES users(id)
+        );
+        
         CREATE INDEX IF NOT EXISTS idx_events_retro ON events(retro_id);
         CREATE INDEX IF NOT EXISTS idx_votes_retro ON votes(retro_id);
+        CREATE INDEX IF NOT EXISTS idx_five_whys ON five_whys(retro_id, event_id);
     ''')
     db.commit()
     db.close()
@@ -486,6 +504,13 @@ def get_clusters(retro_id):
     kmeans = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
     cluster_labels = kmeans.fit_predict(matrix_filled)
     
+    # Get event texts
+    event_texts = {}
+    for event_id in event_ids:
+        event = db.execute('SELECT text FROM events WHERE id = ?', (event_id,)).fetchone()
+        event_texts[event_id] = event['text'] if event else f'Event {event_id}'
+    db.close()
+    
     # Build cluster results
     clusters = []
     for cluster_id in range(n_clusters):
@@ -498,14 +523,20 @@ def get_clusters(retro_id):
         
         # Get top 3 items by priority (lowest rank)
         top_indices = np.argsort(avg_ranks)[:3]
-        top_items = [event_ids[i] for i in top_indices if avg_ranks[i] > 0]
+        top_items = []
+        for i in top_indices:
+            if avg_ranks[i] > 0:
+                top_items.append({
+                    'id': event_ids[i],
+                    'text': event_texts[event_ids[i]],
+                    'avg_rank': float(avg_ranks[i])
+                })
         
         clusters.append({
             'id': cluster_id,
             'members': cluster_users,
             'size': len(cluster_users),
-            'top_items': top_items,
-            'avg_priorities': avg_ranks.tolist()
+            'top_items': top_items
         })
     
     return jsonify({
@@ -515,6 +546,68 @@ def get_clusters(retro_id):
         'similarity_matrix': similarity_matrix.tolist(),
         'users': user_names
     })
+
+# ============================================================================
+# FIVE WHYS ANALYSIS
+# ============================================================================
+
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/five-whys', methods=['GET'])
+@login_required
+def get_five_whys(retro_id, event_id):
+    """Get any existing Five Whys analysis for an event."""
+    db = get_db()
+    five_whys = db.execute('''
+        SELECT id, why1, why2, why3, why4, why5, actions, conducted_by,
+               (SELECT username FROM users WHERE id = five_whys.conducted_by) as analyst
+        FROM five_whys
+        WHERE retro_id = ? AND event_id = ?
+        ORDER BY created_at DESC
+        LIMIT 1
+    ''', (retro_id, event_id)).fetchone()
+    db.close()
+    
+    if not five_whys:
+        return jsonify({'found': False})
+    
+    return jsonify({
+        'found': True,
+        'id': five_whys['id'],
+        'why1': five_whys['why1'],
+        'why2': five_whys['why2'],
+        'why3': five_whys['why3'],
+        'why4': five_whys['why4'],
+        'why5': five_whys['why5'],
+        'actions': five_whys['actions'],
+        'analyst': five_whys['analyst']
+    })
+
+
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/five-whys', methods=['POST'])
+@login_required
+def save_five_whys(retro_id, event_id):
+    """Save Five Whys analysis for an event."""
+    data = request.get_json()
+    
+    db = get_db()
+    db.execute('''
+        INSERT INTO five_whys 
+        (retro_id, event_id, conducted_by, why1, why2, why3, why4, why5, actions)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        retro_id,
+        event_id,
+        session['user_id'],
+        data.get('why1', ''),
+        data.get('why2', ''),
+        data.get('why3', ''),
+        data.get('why4', ''),
+        data.get('why5', ''),
+        data.get('actions', '')
+    ))
+    db.commit()
+    db.close()
+    
+    return jsonify({'success': True})
 
 # ============================================================================
 # SERVE FRONTEND
