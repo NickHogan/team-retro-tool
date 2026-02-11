@@ -516,7 +516,6 @@
             const [newEventText, setNewEventText] = useState('');
             const [error, setError] = useState('');
             const [isDragging, setIsDragging] = useState(false);
-            const [fiveWhysEvent, setFiveWhysEvent] = useState(null);
             
             // Current user's ranked events (in order)
             const rankedEvents = events
@@ -617,6 +616,12 @@
                         >
                             Clusters
                         </button>
+                        <button
+                            className={`tab-btn ${tab === 'analysis' ? 'active' : ''}`}
+                            onClick={() => setTab('analysis')}
+                        >
+                            Root Cause
+                        </button>
                     </div>
                     
                     {/* VOTE TAB */}
@@ -688,13 +693,6 @@
                                             <div className="score-big">{r.total_rank}</div>
                                             <div className="score-label">Total Score</div>
                                         </div>
-                                        <button
-                                            className="btn-small"
-                                            style={{ background: '#2196f3', marginLeft: '12px' }}
-                                            onClick={() => setFiveWhysEvent(r)}
-                                        >
-                                            5 Whys
-                                        </button>
                                     </div>
                                 ))
                             )}
@@ -706,13 +704,9 @@
                         <ClustersTab retroId={retro.id} />
                     )}
                     
-                    {/* FIVE WHYS MODAL */}
-                    {fiveWhysEvent && (
-                        <FiveWhysModal
-                            event={fiveWhysEvent}
-                            retro={retro}
-                            onClose={() => setFiveWhysEvent(null)}
-                        />
+                    {/* ROOT CAUSE ANALYSIS TAB */}
+                    {tab === 'analysis' && (
+                        <RootCauseAnalysisTab retro={retro} results={results} />
                     )}
                 </div>
             );
@@ -783,215 +777,294 @@
         }
         
         // ====================================================================
-        // FIVE WHYS MODAL - Facilitated questioning for root cause analysis
+        // ROOT CAUSE ANALYSIS TAB
         // ====================================================================
-        function FiveWhysModal({ event, retro, onClose }) {
-            const [why1, setWhy1] = useState('');
-            const [why2, setWhy2] = useState('');
-            const [why3, setWhy3] = useState('');
-            const [why4, setWhy4] = useState('');
-            const [why5, setWhy5] = useState('');
-            const [actions, setActions] = useState('');
-            const [loading, setLoading] = useState(true);
+        function RootCauseAnalysisTab({ retro, results }) {
+            const [selectedEventId, setSelectedEventId] = useState(null);
+            const [analysis, setAnalysis] = useState('');
+            const [submittedAnalyses, setSubmittedAnalyses] = useState([]);
+            const [actionItems, setActionItems] = useState([]);
+            const [newActionDesc, setNewActionDesc] = useState('');
+            const [newActionOwner, setNewActionOwner] = useState('');
+            const [newActionDueDate, setNewActionDueDate] = useState('');
             const [saving, setSaving] = useState(false);
             
             useEffect(() => {
-                loadExisting();
-            }, [event.id]);
+                if (selectedEventId) {
+                    loadAnalyses();
+                    loadActionItems();
+                }
+            }, [selectedEventId]);
             
-            const loadExisting = async () => {
+            const loadAnalyses = async () => {
                 try {
                     const res = await fetch(
-                        `/api/retros/${retro.id}/events/${event.id}/five-whys`,
+                        `/api/retros/${retro.id}/events/${selectedEventId}/analyses`,
                         { credentials: 'include' }
                     );
                     const data = await res.json();
-                    if (data.found) {
-                        setWhy1(data.why1 || '');
-                        setWhy2(data.why2 || '');
-                        setWhy3(data.why3 || '');
-                        setWhy4(data.why4 || '');
-                        setWhy5(data.why5 || '');
-                        setActions(data.actions || '');
-                    }
-                } finally {
-                    setLoading(false);
+                    setSubmittedAnalyses(data);
+                } catch (err) {
+                    console.error('Failed to load analyses', err);
                 }
             };
             
-            const handleSave = async () => {
+            const loadActionItems = async () => {
+                try {
+                    const res = await fetch(
+                        `/api/retros/${retro.id}/events/${selectedEventId}/action-items`,
+                        { credentials: 'include' }
+                    );
+                    const data = await res.json();
+                    setActionItems(data);
+                } catch (err) {
+                    console.error('Failed to load action items', err);
+                }
+            };
+            
+            const handleSubmitAnalysis = async () => {
+                if (!analysis.trim()) return;
                 setSaving(true);
                 try {
                     await fetch(
-                        `/api/retros/${retro.id}/events/${event.id}/five-whys`,
+                        `/api/retros/${retro.id}/events/${selectedEventId}/analyses`,
                         {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             credentials: 'include',
-                            body: JSON.stringify({ why1, why2, why3, why4, why5, actions })
+                            body: JSON.stringify({ analysis })
                         }
                     );
-                    onClose();
+                    setAnalysis('');
+                    await loadAnalyses();
                 } finally {
                     setSaving(false);
                 }
             };
             
-            if (loading) {
-                return (
-                    <div style={{
-                        position: 'fixed',
-                        top: 0, left: 0, right: 0, bottom: 0,
-                        background: 'rgba(0,0,0,0.5)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        zIndex: 1000
-                    }}>
-                        <div style={{ background: 'white', padding: '40px', borderRadius: '8px' }}>
-                            Loading...
-                        </div>
-                    </div>
-                );
+            const handleAddAction = async () => {
+                if (!newActionDesc.trim()) return;
+                setSaving(true);
+                try {
+                    const updated = [
+                        ...actionItems,
+                        {
+                            description: newActionDesc,
+                            owner: newActionOwner ? parseInt(newActionOwner) : null,
+                            due_date: newActionDueDate,
+                            status: 'open'
+                        }
+                    ];
+                    await fetch(
+                        `/api/retros/${retro.id}/events/${selectedEventId}/action-items`,
+                        {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            credentials: 'include',
+                            body: JSON.stringify({ items: updated })
+                        }
+                    );
+                    setNewActionDesc('');
+                    setNewActionOwner('');
+                    setNewActionDueDate('');
+                    await loadActionItems();
+                } finally {
+                    setSaving(false);
+                }
+            };
+            
+            if (results.length === 0) {
+                return <div style={{ padding: '20px', color: '#999' }}>No items to analyze yet.</div>;
             }
             
+            const selectedEvent = results.find(r => r.id === selectedEventId);
+            
             return (
-                <div style={{
-                    position: 'fixed',
-                    top: 0, left: 0, right: 0, bottom: 0,
-                    background: 'rgba(0,0,0,0.5)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    zIndex: 1000,
-                    padding: '20px',
-                    overflowY: 'auto'
-                }}>
-                    <div style={{
-                        background: 'white',
-                        borderRadius: '8px',
-                        padding: '32px',
-                        maxWidth: '600px',
-                        width: '100%',
-                        maxHeight: '90vh',
-                        overflowY: 'auto'
-                    }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'start', marginBottom: '24px' }}>
-                            <div>
-                                <h2 style={{ margin: '0 0 8px 0' }}>Five Whys Analysis</h2>
-                                <p style={{ margin: 0, color: '#666', fontSize: '14px' }}>{event.text}</p>
-                            </div>
-                            <button
-                                onClick={onClose}
-                                style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    fontSize: '24px',
-                                    cursor: 'pointer',
-                                    color: '#999'
-                                }}
-                            >
-                                ✕
-                            </button>
-                        </div>
-                        
-                        {/* The Five Whys Questions */}
-                        {[
-                            { num: 1, question: 'Why did this happen?', state: why1, setState: setWhy1 },
-                            { num: 2, question: 'Why did that cause it?', state: why2, setState: setWhy2 },
-                            { num: 3, question: 'Why did that happen?', state: why3, setState: setWhy3 },
-                            { num: 4, question: 'Why did that cause it?', state: why4, setState: setWhy4 },
-                            { num: 5, question: 'Why did that happen?', state: why5, setState: setWhy5 }
-                        ].map(({ num, question, state, setState }) => (
-                            <div key={num} style={{ marginBottom: '20px' }}>
-                                <label style={{
-                                    display: 'block',
-                                    fontWeight: '600',
-                                    marginBottom: '8px',
-                                    color: '#1a1a1a'
-                                }}>
-                                    Why #{num}: {question}
-                                </label>
+                <div>
+                    <h2>Root Cause Analysis</h2>
+                    
+                    {/* Item Selection */}
+                    <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
+                        <label style={{ display: 'block', fontWeight: '600', marginBottom: '8px' }}>
+                            Select Item to Analyze
+                        </label>
+                        <select
+                            value={selectedEventId || ''}
+                            onChange={(e) => setSelectedEventId(parseInt(e.target.value) || null)}
+                            style={{
+                                width: '100%',
+                                padding: '12px',
+                                border: '1px solid #ddd',
+                                borderRadius: '4px',
+                                fontSize: '14px',
+                                boxSizing: 'border-box'
+                            }}
+                        >
+                            <option value="">-- Choose an item --</option>
+                            {results.map(r => (
+                                <option key={r.id} value={r.id}>
+                                    #{results.indexOf(r) + 1} {r.text}
+                                </option>
+                            ))}
+                        </select>
+                    </div>
+                    
+                    {selectedEvent && (
+                        <>
+                            {/* Submit Analysis */}
+                            <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
+                                <h3 style={{ marginTop: 0 }}>Submit Analysis</h3>
+                                <p style={{ color: '#666', fontSize: '14px' }}>
+                                    Paste your root cause analysis here (from LLM conversation with voice mode)
+                                </p>
                                 <textarea
-                                    value={state}
-                                    onChange={(e) => setState(e.target.value)}
-                                    placeholder={`Answer to why #${num}...`}
+                                    value={analysis}
+                                    onChange={(e) => setAnalysis(e.target.value)}
+                                    placeholder="Paste your root cause analysis here..."
                                     style={{
                                         width: '100%',
                                         padding: '12px',
                                         border: '1px solid #ddd',
                                         borderRadius: '4px',
-                                        fontFamily: 'inherit',
-                                        fontSize: '14px',
-                                        minHeight: '80px',
+                                        fontFamily: 'monospace',
+                                        fontSize: '13px',
+                                        minHeight: '150px',
                                         resize: 'vertical',
-                                        boxSizing: 'border-box'
+                                        boxSizing: 'border-box',
+                                        marginBottom: '12px'
                                     }}
                                 />
+                                <button
+                                    onClick={handleSubmitAnalysis}
+                                    disabled={saving || !analysis.trim()}
+                                    style={{
+                                        padding: '12px 24px',
+                                        background: '#4caf50',
+                                        color: 'white',
+                                        border: 'none',
+                                        borderRadius: '4px',
+                                        cursor: saving ? 'wait' : 'pointer',
+                                        fontWeight: '500',
+                                        opacity: saving || !analysis.trim() ? 0.6 : 1
+                                    }}
+                                >
+                                    {saving ? 'Saving...' : 'Submit Analysis'}
+                                </button>
                             </div>
-                        ))}
-                        
-                        {/* Actions Section */}
-                        <div style={{ marginBottom: '20px', paddingTop: '20px', borderTop: '1px solid #ddd' }}>
-                            <label style={{
-                                display: 'block',
-                                fontWeight: '600',
-                                marginBottom: '8px',
-                                color: '#1a1a1a'
-                            }}>
-                                Action Items
-                            </label>
-                            <textarea
-                                value={actions}
-                                onChange={(e) => setActions(e.target.value)}
-                                placeholder="What actions should we take based on this analysis?..."
-                                style={{
-                                    width: '100%',
-                                    padding: '12px',
-                                    border: '1px solid #ddd',
-                                    borderRadius: '4px',
-                                    fontFamily: 'inherit',
-                                    fontSize: '14px',
-                                    minHeight: '100px',
-                                    resize: 'vertical',
-                                    boxSizing: 'border-box'
-                                }}
-                            />
-                        </div>
-                        
-                        {/* Buttons */}
-                        <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
-                            <button
-                                onClick={onClose}
-                                style={{
-                                    padding: '12px 24px',
-                                    background: '#f0f0f0',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    cursor: 'pointer',
-                                    fontWeight: '500'
-                                }}
-                            >
-                                Cancel
-                            </button>
-                            <button
-                                onClick={handleSave}
-                                disabled={saving}
-                                style={{
-                                    padding: '12px 24px',
-                                    background: '#4caf50',
-                                    color: 'white',
-                                    border: 'none',
-                                    borderRadius: '4px',
-                                    cursor: saving ? 'wait' : 'pointer',
-                                    fontWeight: '500',
-                                    opacity: saving ? 0.6 : 1
-                                }}
-                            >
-                                {saving ? 'Saving...' : 'Save Analysis'}
-                            </button>
-                        </div>
-                    </div>
+                            
+                            {/* Submitted Analyses */}
+                            {submittedAnalyses.length > 0 && (
+                                <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
+                                    <h3 style={{ marginTop: 0 }}>Submitted Analyses</h3>
+                                    {submittedAnalyses.map((sa) => (
+                                        <div key={sa.id} style={{
+                                            padding: '16px',
+                                            background: '#f9f9f9',
+                                            border: '1px solid #eee',
+                                            borderRadius: '4px',
+                                            marginBottom: '12px'
+                                        }}>
+                                            <div style={{ fontSize: '12px', color: '#999', marginBottom: '8px' }}>
+                                                <strong>{sa.author}</strong> • {new Date(sa.created_at).toLocaleString()}
+                                            </div>
+                                            <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: '13px', lineHeight: '1.5' }}>
+                                                {sa.analysis}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            
+                            {/* Action Items */}
+                            <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
+                                <h3 style={{ marginTop: 0 }}>Action Items (2-week Commitment)</h3>
+                                
+                                {/* Add New Action */}
+                                <div style={{ marginBottom: '16px', paddingBottom: '16px', borderBottom: '1px solid #ddd' }}>
+                                    <input
+                                        type="text"
+                                        placeholder="Action description..."
+                                        value={newActionDesc}
+                                        onChange={(e) => setNewActionDesc(e.target.value)}
+                                        style={{
+                                            width: '100%',
+                                            padding: '10px',
+                                            border: '1px solid #ddd',
+                                            borderRadius: '4px',
+                                            fontSize: '14px',
+                                            marginBottom: '12px',
+                                            boxSizing: 'border-box'
+                                        }}
+                                    />
+                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                                        <input
+                                            type="text"
+                                            placeholder="Owner name..."
+                                            value={newActionOwner}
+                                            onChange={(e) => setNewActionOwner(e.target.value)}
+                                            style={{
+                                                padding: '10px',
+                                                border: '1px solid #ddd',
+                                                borderRadius: '4px',
+                                                fontSize: '14px',
+                                                boxSizing: 'border-box'
+                                            }}
+                                        />
+                                        <input
+                                            type="date"
+                                            value={newActionDueDate}
+                                            onChange={(e) => setNewActionDueDate(e.target.value)}
+                                            style={{
+                                                padding: '10px',
+                                                border: '1px solid #ddd',
+                                                borderRadius: '4px',
+                                                fontSize: '14px',
+                                                boxSizing: 'border-box'
+                                            }}
+                                        />
+                                    </div>
+                                    <button
+                                        onClick={handleAddAction}
+                                        disabled={saving || !newActionDesc.trim()}
+                                        style={{
+                                            padding: '10px 20px',
+                                            background: '#2196f3',
+                                            color: 'white',
+                                            border: 'none',
+                                            borderRadius: '4px',
+                                            cursor: saving ? 'wait' : 'pointer',
+                                            fontWeight: '500',
+                                            opacity: saving || !newActionDesc.trim() ? 0.6 : 1
+                                        }}
+                                    >
+                                        Add Action
+                                    </button>
+                                </div>
+                                
+                                {/* List Actions */}
+                                {actionItems.length > 0 && (
+                                    <div style={{ display: 'grid', gap: '12px' }}>
+                                        {actionItems.map((action) => (
+                                            <div key={action.id} style={{
+                                                padding: '12px',
+                                                background: '#f0f7ff',
+                                                border: '1px solid #b3d9ff',
+                                                borderRadius: '4px'
+                                            }}>
+                                                <div style={{ fontWeight: '500', marginBottom: '4px' }}>
+                                                    {action.description}
+                                                </div>
+                                                <div style={{ fontSize: '12px', color: '#666' }}>
+                                                    Owner: <strong>{action.owner_name || '(unassigned)'}</strong> • 
+                                                    Due: <strong>{action.due_date || '(no date)'}</strong>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+                        </>
+                    )}
                 </div>
             );
         }

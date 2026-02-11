@@ -75,21 +75,30 @@ def init_db():
             FOREIGN KEY (user_id) REFERENCES users(id)
         );
         
-        CREATE TABLE IF NOT EXISTS five_whys (
+        CREATE TABLE IF NOT EXISTS root_cause_analyses (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             retro_id INTEGER NOT NULL,
             event_id INTEGER NOT NULL,
-            conducted_by INTEGER NOT NULL,
-            why1 TEXT,
-            why2 TEXT,
-            why3 TEXT,
-            why4 TEXT,
-            why5 TEXT,
-            actions TEXT,
+            submitted_by INTEGER NOT NULL,
+            analysis TEXT NOT NULL,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (retro_id) REFERENCES retros(id),
             FOREIGN KEY (event_id) REFERENCES events(id),
-            FOREIGN KEY (conducted_by) REFERENCES users(id)
+            FOREIGN KEY (submitted_by) REFERENCES users(id)
+        );
+        
+        CREATE TABLE IF NOT EXISTS action_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            retro_id INTEGER NOT NULL,
+            event_id INTEGER NOT NULL,
+            description TEXT NOT NULL,
+            owner INTEGER,
+            due_date DATE,
+            status TEXT DEFAULT 'open',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (retro_id) REFERENCES retros(id),
+            FOREIGN KEY (event_id) REFERENCES events(id),
+            FOREIGN KEY (owner) REFERENCES users(id)
         );
         
         CREATE INDEX IF NOT EXISTS idx_events_retro ON events(retro_id);
@@ -548,62 +557,95 @@ def get_clusters(retro_id):
     })
 
 # ============================================================================
-# FIVE WHYS ANALYSIS
+# ROOT CAUSE ANALYSIS (Five Whys)
 # ============================================================================
 
-@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/five-whys', methods=['GET'])
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/analyses', methods=['GET'])
 @login_required
-def get_five_whys(retro_id, event_id):
-    """Get any existing Five Whys analysis for an event."""
+def get_root_cause_analyses(retro_id, event_id):
+    """Get all root cause analyses submitted for an event."""
     db = get_db()
-    five_whys = db.execute('''
-        SELECT id, why1, why2, why3, why4, why5, actions, conducted_by,
-               (SELECT username FROM users WHERE id = five_whys.conducted_by) as analyst
-        FROM five_whys
+    analyses = db.execute('''
+        SELECT id, analysis, submitted_by,
+               (SELECT username FROM users WHERE id = root_cause_analyses.submitted_by) as author,
+               created_at
+        FROM root_cause_analyses
         WHERE retro_id = ? AND event_id = ?
         ORDER BY created_at DESC
-        LIMIT 1
-    ''', (retro_id, event_id)).fetchone()
+    ''', (retro_id, event_id)).fetchall()
     db.close()
     
-    if not five_whys:
-        return jsonify({'found': False})
-    
-    return jsonify({
-        'found': True,
-        'id': five_whys['id'],
-        'why1': five_whys['why1'],
-        'why2': five_whys['why2'],
-        'why3': five_whys['why3'],
-        'why4': five_whys['why4'],
-        'why5': five_whys['why5'],
-        'actions': five_whys['actions'],
-        'analyst': five_whys['analyst']
-    })
+    return jsonify([dict(a) for a in analyses])
 
 
-@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/five-whys', methods=['POST'])
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/analyses', methods=['POST'])
 @login_required
-def save_five_whys(retro_id, event_id):
-    """Save Five Whys analysis for an event."""
+def submit_root_cause_analysis(retro_id, event_id):
+    """Submit a root cause analysis for an event."""
     data = request.get_json()
+    analysis = data.get('analysis', '').strip()
+    
+    if not analysis:
+        return jsonify({'error': 'Analysis cannot be empty'}), 400
     
     db = get_db()
     db.execute('''
-        INSERT INTO five_whys 
-        (retro_id, event_id, conducted_by, why1, why2, why3, why4, why5, actions)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ''', (
-        retro_id,
-        event_id,
-        session['user_id'],
-        data.get('why1', ''),
-        data.get('why2', ''),
-        data.get('why3', ''),
-        data.get('why4', ''),
-        data.get('why5', ''),
-        data.get('actions', '')
-    ))
+        INSERT INTO root_cause_analyses 
+        (retro_id, event_id, submitted_by, analysis)
+        VALUES (?, ?, ?, ?)
+    ''', (retro_id, event_id, session['user_id'], analysis))
+    db.commit()
+    db.close()
+    
+    return jsonify({'success': True})
+
+
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/action-items', methods=['GET'])
+@login_required
+def get_action_items(retro_id, event_id):
+    """Get action items for an event."""
+    db = get_db()
+    actions = db.execute('''
+        SELECT id, description, owner,
+               (SELECT username FROM users WHERE id = action_items.owner) as owner_name,
+               due_date, status
+        FROM action_items
+        WHERE retro_id = ? AND event_id = ?
+        ORDER BY created_at DESC
+    ''', (retro_id, event_id)).fetchall()
+    db.close()
+    
+    return jsonify([dict(a) for a in actions])
+
+
+@app.route('/api/retros/<int:retro_id>/events/<int:event_id>/action-items', methods=['POST'])
+@login_required
+def save_action_items(retro_id, event_id):
+    """Save action items for an event."""
+    data = request.get_json()
+    items = data.get('items', [])
+    
+    db = get_db()
+    
+    # Clear old items for this event
+    db.execute('DELETE FROM action_items WHERE retro_id = ? AND event_id = ?',
+               (retro_id, event_id))
+    
+    # Insert new items
+    for item in items:
+        db.execute('''
+            INSERT INTO action_items
+            (retro_id, event_id, description, owner, due_date, status)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (
+            retro_id,
+            event_id,
+            item.get('description', ''),
+            item.get('owner'),
+            item.get('due_date'),
+            item.get('status', 'open')
+        ))
+    
     db.commit()
     db.close()
     
