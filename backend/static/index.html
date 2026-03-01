@@ -68,6 +68,10 @@
         .score-label { font-size: 12px; color: #999; }
         
         .priority-badge { display: inline-block; background: #1a1a1a; color: white; padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; margin-right: 8px; }
+
+        .category-buttons { display: flex; gap: 6px; }
+        .category-btn { padding: 6px 10px; border-radius: 16px; border: 1px solid #ddd; background: #f5f5f5; cursor: pointer; font-size: 12px; }
+        .category-btn.active { background: #1a1a1a; color: white; border-color: #1a1a1a; }
     </style>
 </head>
 <body>
@@ -76,230 +80,116 @@
     <script type="text/babel">
         const { useState, useEffect } = React;
         const API = '';
+        const debugLog = (msg) => { try { console.log('[retro]', msg); } catch (e) {} };
         
         // ====================================================================
         // DRAGGABLE RANKING LIST
         // ====================================================================
-        function DraggableRankList({ events, userVotes, onReorder, onDelete, retroId }) {
-            const [draggedId, setDraggedId] = useState(null);
-            const [overIdx, setOverIdx] = useState(null);
+        function VoteAllocator({ events, userVotes, retroId, onUpdate, disabled }) {
             const [isSaving, setIsSaving] = useState(false);
-            
-            // Events that user is ranking, in order of current votes
-            const rankedEvents = events
-                .filter(e => userVotes[e.id])
-                .sort((a, b) => userVotes[a.id] - userVotes[b.id]);
-            
-            const saveRanking = async (newVotes) => {
+            const MAX_POINTS = 3;
+            const MAX_DOUBLE = 2;
+            const MAX_TRIPLE = 1;
+
+            const count2 = Object.values(userVotes).filter(v => v === 2).length;
+            const count3 = Object.values(userVotes).filter(v => v === 3).length;
+
+            const saveVotes = async (newVotes) => {
+                if (disabled) return;
                 setIsSaving(true);
-                const votes = Object.entries(newVotes).map(([eventId, rank]) => ({
+                const votes = Object.entries(newVotes).map(([eventId, points]) => ({
                     event_id: parseInt(eventId),
-                    rank
+                    points
                 }));
-                
-                await fetch(`${API}/api/retros/${retroId}/votes`, {
+
+                const res = await fetch(`${API}/api/retros/${retroId}/votes`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
                     body: JSON.stringify({ votes })
                 });
-                
+
                 setIsSaving(false);
-                onReorder(newVotes);
-            };
-            
-            const handleDragStart = (e, eventId) => {
-                setDraggedId(eventId);
-                e.dataTransfer.effectAllowed = 'move';
-            };
-            
-            const handleDragOver = (e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-            };
-            
-            const handleDrop = (e, targetIdx) => {
-                e.preventDefault();
-                e.stopPropagation();
-                
-                if (!draggedId) {
-                    setOverIdx(null);
-                    setDraggedId(null);
-                    return;
+                if (res.ok) {
+                    onUpdate(newVotes);
                 }
-                
-                const dragIdx = rankedEvents.findIndex(ev => ev.id === draggedId);
-                if (dragIdx === -1) {
-                    setOverIdx(null);
-                    setDraggedId(null);
-                    return;
-                }
-                
-                if (dragIdx === targetIdx) {
-                    setOverIdx(null);
-                    setDraggedId(null);
-                    return;
-                }
-                
-                // Reorder array
-                const newList = [...rankedEvents];
-                const [draggedEvent] = newList.splice(dragIdx, 1);
-                newList.splice(targetIdx, 0, draggedEvent);
-                
-                // Create new votes map
-                const newVotes = {};
-                newList.forEach((ev, idx) => {
-                    newVotes[ev.id] = idx + 1;
-                });
-                
-                // Also preserve votes for unranked items
-                Object.keys(userVotes).forEach(eventId => {
-                    if (!newVotes[eventId]) {
-                        newVotes[eventId] = userVotes[eventId];
-                    }
-                });
-                
-                setDraggedId(null);
-                setOverIdx(null);
-                saveRanking(newVotes);
             };
-            
-            const handleClickToAdd = (eventId) => {
+
+            const adjustPoints = (eventId, delta) => {
+                const current = userVotes[eventId] || 0;
+                const nextValue = current + delta;
+                if (nextValue < 0 || nextValue > MAX_POINTS) return;
+
+                if (nextValue === 2 && current !== 2 && count2 >= MAX_DOUBLE) return;
+                if (nextValue === 3 && current !== 3 && count3 >= MAX_TRIPLE) return;
+
                 const newVotes = { ...userVotes };
-                if (!newVotes[eventId]) {
-                    const maxRank = Math.max(...Object.values(newVotes).filter(v => v), 0);
-                    newVotes[eventId] = maxRank + 1;
-                    saveRanking(newVotes);
+                if (nextValue === 0) {
+                    delete newVotes[eventId];
+                } else {
+                    newVotes[eventId] = nextValue;
                 }
+                saveVotes(newVotes);
             };
-            
-            const handleRemoveFromRanking = (eventId) => {
-                const newVotes = { ...userVotes };
-                delete newVotes[eventId];
-                saveRanking(newVotes);
-            };
-            
+
+            if (events.length === 0) {
+                return (
+                    <div style={{ color: '#999', padding: '20px' }}>
+                        Add events above to start voting.
+                    </div>
+                );
+            }
+
             return (
                 <div>
-                    {/* Ranked items (draggable) */}
-                    {rankedEvents.length > 0 && (
-                        <div style={{ marginBottom: '24px' }}>
-                            <div style={{ display: 'grid', gap: '8px' }}>
-                                {rankedEvents.map((e, idx) => (
-                                    <div 
-                                        key={e.id}
-                                        onDragOver={handleDragOver}
-                                        onDrop={(evt) => handleDrop(evt, idx)}
-                                        onDragEnter={() => setOverIdx(idx)}
-                                        onDragLeave={() => setOverIdx(null)}
-                                        style={{
-                                            display: 'flex',
-                                            gap: '12px',
-                                            padding: '12px',
-                                            background: overIdx === idx ? '#c8e6c9' : (draggedId === e.id ? '#f0f0f0' : 'white'),
-                                            border: overIdx === idx ? '2px dashed #4caf50' : '2px solid #1a1a1a',
-                                            borderRadius: '4px',
-                                            cursor: 'grab',
-                                            opacity: draggedId === e.id ? 0.4 : 1,
-                                            transition: 'all 0.15s',
-                                            userSelect: 'none',
-                                            draggable: true
-                                        }}
-                                        draggable
-                                        onDragStart={() => setDraggedId(e.id)}
-                                        onDragEnd={() => {
-                                            setDraggedId(null);
-                                            setOverIdx(null);
-                                        }}
-                                    >
-                                        <div style={{
-                                            background: '#1a1a1a',
-                                            color: 'white',
-                                            width: '36px',
-                                            height: '36px',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                            borderRadius: '4px',
-                                            fontWeight: '600',
-                                            flexShrink: 0,
-                                            fontSize: '16px'
-                                        }}>
-                                            {idx + 1}
-                                        </div>
+                    <div style={{ marginBottom: '12px', fontSize: '14px', color: '#666' }}>
+                        Vote on as many items as you want. You can give <strong>2 points</strong> to up to {MAX_DOUBLE} items and <strong>3 points</strong> to {MAX_TRIPLE} item.
+                    </div>
+                    <div style={{ display: 'grid', gap: '12px' }}>
+                        {events.map(e => {
+                            const points = userVotes[e.id] || 0;
+                            return (
+                                <div key={e.id} className={`event-card ${points > 0 ? 'ranked' : ''}`} style={{ borderLeftColor: e.color || '#808080', borderLeftWidth: '6px' }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px' }}>
                                         <div style={{ flex: 1 }}>
-                                            <div style={{ fontWeight: '500', color: '#1a1a1a' }}>{e.text}</div>
-                                            <div style={{ fontSize: '12px', color: '#999', marginTop: '2px' }}>
-                                                by {e.username || 'unknown'}
-                                            </div>
+                                            <div className="event-content">{e.text}</div>
+                                            <div className="event-meta">by {e.username || 'unknown'}</div>
                                         </div>
-                                        <button
-                                            className="btn-small secondary"
-                                            onClick={() => handleRemoveFromRanking(e.id)}
-                                            style={{ marginBottom: 0 }}
-                                            disabled={isSaving}
-                                        >
-                                            Remove
-                                        </button>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                            <button
+                                                className="btn-small secondary"
+                                                onClick={() => adjustPoints(e.id, -1)}
+                                                disabled={isSaving || disabled || points === 0}
+                                                style={{ marginBottom: 0 }}
+                                            >
+                                                −
+                                            </button>
+                                            <div style={{ minWidth: '32px', textAlign: 'center', fontWeight: '600' }}>
+                                                {points}
+                                            </div>
+                                            <button
+                                                className="btn-small"
+                                                onClick={() => adjustPoints(e.id, 1)}
+                                                disabled={
+                                                    isSaving || disabled ||
+                                                    points >= MAX_POINTS ||
+                                                    (points === 1 && count2 >= MAX_DOUBLE) ||
+                                                    (points === 2 && count3 >= MAX_TRIPLE)
+                                                }
+                                                style={{ marginBottom: 0 }}
+                                            >
+                                                +
+                                            </button>
+                                        </div>
                                     </div>
-                                ))}
-                            </div>
-                        </div>
-                    )}
-                    
-                    {/* Unranked events */}
-                    {events.length > rankedEvents.length && (
-                        <div>
-                            <div style={{ fontSize: '12px', fontWeight: '600', color: '#999', marginBottom: '12px' }}>
-                                Unranked Events (Click to Add) — ⚠️ Items with few votes need more input
-                            </div>
-                            <div style={{ display: 'grid', gap: '8px' }}>
-                                {events
-                                    .filter(e => !userVotes[e.id])
-                                    .map(e => (
-                                        <div
-                                            key={e.id}
-                                            onClick={() => !isSaving && handleClickToAdd(e.id)}
-                                            style={{
-                                                padding: '12px',
-                                                background: 'white',
-                                                border: '2px solid #ddd',
-                                                borderRadius: '4px',
-                                                cursor: isSaving ? 'wait' : 'pointer',
-                                                transition: 'all 0.2s',
-                                                opacity: isSaving ? 0.5 : 1
-                                            }}
-                                            onMouseEnter={(evt) => !isSaving && (evt.currentTarget.style.borderColor = '#1a1a1a')}
-                                            onMouseLeave={(evt) => evt.currentTarget.style.borderColor = '#ddd'}
-                                        >
-                                            <div style={{ fontWeight: '500', color: '#1a1a1a' }}>{e.text}</div>
-                                            <div style={{ fontSize: '12px', color: '#999', marginTop: '2px' }}>
-                                                by {e.username || 'unknown'} • 
-                                                <span style={{ 
-                                                    marginLeft: '4px',
-                                                    background: e.vote_count < 3 ? '#ffecb3' : '#c8e6c9',
-                                                    padding: '2px 8px',
-                                                    borderRadius: '12px',
-                                                    display: 'inline-block',
-                                                    fontWeight: '500'
-                                                }}>
-                                                    {e.vote_count} vote{e.vote_count !== 1 ? 's' : ''}
-                                                </span>
-                                            </div>
-                                        </div>
-                                    ))}
-                            </div>
-                        </div>
-                    )}
-                    
-                    {isSaving && (
-                        <div style={{ textAlign: 'center', color: '#999', fontSize: '12px', marginTop: '12px' }}>
-                            Saving...
-                        </div>
-                    )}
+                                </div>
+                            );
+                        })}
+                    </div>
                 </div>
             );
         }
+
         
         // ====================================================================
         // AUTH
@@ -376,6 +266,8 @@
         function App() {
             const [user, setUser] = useState(null);
             const [loading, setLoading] = useState(true);
+            const [currentTeam, setCurrentTeam] = useState(null);
+            const [view, setView] = useState('teams'); // 'teams', 'retros', 'users'
             
             useEffect(() => {
                 checkUser();
@@ -392,28 +284,640 @@
             const handleLogout = async () => {
                 await fetch(`${API}/api/logout`, { method: 'POST', credentials: 'include' });
                 setUser(null);
+                setCurrentTeam(null);
+                setView('teams');
             };
             
             if (loading) return <div className="container"><h1>Loading...</h1></div>;
             if (!user) return <Auth onLogin={setUser} />;
             
-            return <RetroList user={user} onLogout={handleLogout} />;
+            if (view === 'users') {
+                return <UserManagementPage user={user} onBack={() => setView('teams')} onLogout={handleLogout} />;
+            }
+            
+            if (!currentTeam) {
+                return <TeamList user={user} onSelectTeam={(t) => { setCurrentTeam(t); setView('retros'); }} onGoToUsers={() => setView('users')} onLogout={handleLogout} />;
+            }
+            
+            return <RetroList team={currentTeam} user={user} onBack={() => { setCurrentTeam(null); setView('teams'); }} onLogout={handleLogout} />;
         }
         
         // ====================================================================
-        // RETRO LIST (Landing Page)
+        // USER MANAGEMENT PAGE
         // ====================================================================
-        function RetroList({ user, onLogout }) {
+        function UserManagementPage({ user, onBack, onLogout }) {
+            const [searchQuery, setSearchQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [selectedUser, setSelectedUser] = useState(null);
+            const [selectedUserDetails, setSelectedUserDetails] = useState(null);
+            const [allTeams, setAllTeams] = useState([]);
+            const [loading, setLoading] = useState(false);
+            const [teams, setTeams] = useState([]);
+            const [newTeamForUser, setNewTeamForUser] = useState('');
+            
+            useEffect(() => {
+                loadAllTeams();
+                if (searchQuery.length > 0) {
+                    searchUsers(searchQuery);
+                }
+            }, [searchQuery]);
+            
+            const loadAllTeams = async () => {
+                const res = await fetch(`${API}/api/teams`, { credentials: 'include' });
+                if (res.ok) setTeams(await res.json());
+            };
+            
+            const searchUsers = async (query) => {
+                if (!query.trim()) {
+                    setSearchResults([]);
+                    return;
+                }
+                
+                setLoading(true);
+                const res = await fetch(`${API}/api/users/search?q=${encodeURIComponent(query)}`, { credentials: 'include' });
+                if (res.ok) setSearchResults(await res.json());
+                setLoading(false);
+            };
+            
+            const loadUserDetails = async (userId) => {
+                const res = await fetch(`${API}/api/users/${userId}`, { credentials: 'include' });
+                if (res.ok) {
+                    const details = await res.json();
+                    setSelectedUser(userId);
+                    setSelectedUserDetails(details);
+                }
+            };
+            
+            const handleGlobalRoleChange = async (userId, newRole) => {
+                await fetch(`${API}/api/users/${userId}/role`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ role: newRole })
+                });
+                
+                // Reload details
+                await loadUserDetails(userId);
+            };
+            
+            const handleTeamRoleChange = async (teamId, userId, newRole) => {
+                await fetch(`${API}/api/teams/${teamId}/members/${userId}/role`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ team_role: newRole })
+                });
+                
+                // Reload details
+                await loadUserDetails(userId);
+            };
+            
+            const handleAddToTeam = async (userId, teamId) => {
+                if (!teamId) return;
+                
+                await fetch(`${API}/api/teams/${teamId}/members`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ username: selectedUserDetails.username })
+                });
+                
+                setNewTeamForUser('');
+                await loadUserDetails(userId);
+            };
+            
+            const handleRemoveFromTeam = async (teamId, userId) => {
+                if (!window.confirm('Remove user from team?')) return;
+                
+                await fetch(`${API}/api/teams/${teamId}/members/${userId}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                
+                await loadUserDetails(userId);
+            };
+            
+            return (
+                <div className="container">
+                    <div className="header">
+                        <div>
+                            <button className="btn-link" onClick={onBack}>← Back to Teams</button>
+                            <h1>User Management</h1>
+                        </div>
+                        <div className="header-right">
+                            <span>{user.username}</span>
+                            <button className="btn-small secondary" onClick={onLogout}>Logout</button>
+                        </div>
+                    </div>
+                    
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: '24px', marginTop: '24px' }}>
+                        {/* Search Panel */}
+                        <div>
+                            <div style={{ background: 'white', padding: '20px', borderRadius: '8px', marginBottom: '24px' }}>
+                                <label style={{ display: 'block', fontWeight: '600', marginBottom: '12px' }}>
+                                    Search Users
+                                </label>
+                                <input
+                                    type="text"
+                                    placeholder="Type name..."
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    style={{
+                                        width: '100%',
+                                        padding: '12px',
+                                        border: '1px solid #ddd',
+                                        borderRadius: '4px',
+                                        boxSizing: 'border-box',
+                                        marginBottom: 0
+                                    }}
+                                    autoFocus
+                                />
+                            </div>
+                            
+                            {/* User List */}
+                            {loading && <div style={{ padding: '20px', textAlign: 'center', color: '#999' }}>Searching...</div>}
+                            {!loading && searchResults.length === 0 && searchQuery && (
+                                <div style={{ padding: '20px', textAlign: 'center', color: '#999' }}>No users found</div>
+                            )}
+                            
+                            {!loading && searchResults.length > 0 && (
+                                <div style={{ display: 'grid', gap: '8px' }}>
+                                    {searchResults.map(u => (
+                                        <div
+                                            key={u.id}
+                                            onClick={() => loadUserDetails(u.id)}
+                                            style={{
+                                                padding: '12px',
+                                                background: selectedUser === u.id ? '#1a1a1a' : 'white',
+                                                color: selectedUser === u.id ? 'white' : '#1a1a1a',
+                                                border: '1px solid #ddd',
+                                                borderRadius: '4px',
+                                                cursor: 'pointer',
+                                                transition: 'all 0.2s'
+                                            }}
+                                        >
+                                            <div style={{ fontWeight: '500', marginBottom: '4px' }}>{u.username}</div>
+                                            <div style={{ fontSize: '12px', opacity: 0.7 }}>
+                                                {u.role === 'admin' ? '👑 Global Admin' : 'User'}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                        
+                        {/* Details Panel */}
+                        <div style={{ background: 'white', padding: '24px', borderRadius: '8px' }}>
+                            {selectedUserDetails ? (
+                                <>
+                                    <h2 style={{ marginTop: 0 }}>{selectedUserDetails.username}</h2>
+                                    
+                                    {/* Global Role */}
+                                    <div style={{ marginBottom: '24px', paddingBottom: '24px', borderBottom: '1px solid #eee' }}>
+                                        <label style={{ fontWeight: '600', display: 'block', marginBottom: '12px' }}>
+                                            Global Role
+                                        </label>
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                                            <button
+                                                onClick={() => handleGlobalRoleChange(selectedUserDetails.id, 'user')}
+                                                style={{
+                                                    padding: '12px',
+                                                    background: selectedUserDetails.role === 'user' ? '#1a1a1a' : '#e0e0e0',
+                                                    color: selectedUserDetails.role === 'user' ? 'white' : '#1a1a1a',
+                                                    border: 'none',
+                                                    borderRadius: '4px',
+                                                    cursor: 'pointer',
+                                                    fontWeight: '500'
+                                                }}
+                                            >
+                                                User
+                                            </button>
+                                            <button
+                                                onClick={() => handleGlobalRoleChange(selectedUserDetails.id, 'admin')}
+                                                style={{
+                                                    padding: '12px',
+                                                    background: selectedUserDetails.role === 'admin' ? '#ff9800' : '#e0e0e0',
+                                                    color: selectedUserDetails.role === 'admin' ? 'white' : '#1a1a1a',
+                                                    border: 'none',
+                                                    borderRadius: '4px',
+                                                    cursor: 'pointer',
+                                                    fontWeight: '500'
+                                                }}
+                                            >
+                                                👑 Global Admin
+                                            </button>
+                                        </div>
+                                    </div>
+                                    
+                                    {/* Team Memberships */}
+                                    <div>
+                                        <label style={{ fontWeight: '600', display: 'block', marginBottom: '12px' }}>
+                                            Team Memberships ({selectedUserDetails.teams.length})
+                                        </label>
+                                        
+                                        {selectedUserDetails.teams.length === 0 ? (
+                                            <div style={{ color: '#999', padding: '12px', fontStyle: 'italic' }}>
+                                                Not a member of any teams
+                                            </div>
+                                        ) : (
+                                            <div style={{ display: 'grid', gap: '12px', marginBottom: '20px' }}>
+                                                {selectedUserDetails.teams.map(t => (
+                                                    <div key={t.id} style={{
+                                                        padding: '12px',
+                                                        background: '#f5f5f5',
+                                                        borderRadius: '4px',
+                                                        display: 'grid',
+                                                        gridTemplateColumns: '1fr auto',
+                                                        gap: '12px',
+                                                        alignItems: 'center'
+                                                    }}>
+                                                        <div>
+                                                            <div style={{ fontWeight: '500', marginBottom: '4px' }}>{t.name}</div>
+                                                            <div style={{ fontSize: '12px', color: '#999' }}>Joined {new Date(t.added_at).toLocaleDateString()}</div>
+                                                        </div>
+                                                        <div style={{ display: 'grid', gridTemplateColumns: '80px 80px', gap: '6px' }}>
+                                                            <button
+                                                                onClick={() => handleTeamRoleChange(t.id, selectedUserDetails.id, 'member')}
+                                                                style={{
+                                                                    padding: '6px',
+                                                                    background: t.team_role === 'member' ? '#1a1a1a' : '#e0e0e0',
+                                                                    color: t.team_role === 'member' ? 'white' : '#1a1a1a',
+                                                                    border: 'none',
+                                                                    borderRadius: '3px',
+                                                                    cursor: 'pointer',
+                                                                    fontSize: '12px',
+                                                                    fontWeight: '500'
+                                                                }}
+                                                            >
+                                                                Member
+                                                            </button>
+                                                            <button
+                                                                onClick={() => handleTeamRoleChange(t.id, selectedUserDetails.id, 'admin')}
+                                                                style={{
+                                                                    padding: '6px',
+                                                                    background: t.team_role === 'admin' ? '#ff9800' : '#e0e0e0',
+                                                                    color: t.team_role === 'admin' ? 'white' : '#1a1a1a',
+                                                                    border: 'none',
+                                                                    borderRadius: '3px',
+                                                                    cursor: 'pointer',
+                                                                    fontSize: '12px',
+                                                                    fontWeight: '500'
+                                                                }}
+                                                            >
+                                                                Team Admin
+                                                            </button>
+                                                        </div>
+                                                        <button
+                                                            onClick={() => handleRemoveFromTeam(t.id, selectedUserDetails.id)}
+                                                            style={{
+                                                                padding: '6px 12px',
+                                                                background: '#c62828',
+                                                                color: 'white',
+                                                                border: 'none',
+                                                                borderRadius: '3px',
+                                                                cursor: 'pointer',
+                                                                fontSize: '12px'
+                                                            }}
+                                                        >
+                                                            Remove
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                        
+                                        {/* Add to Team */}
+                                        <div style={{
+                                            display: 'grid',
+                                            gridTemplateColumns: '1fr 100px',
+                                            gap: '8px',
+                                            padding: '12px',
+                                            background: '#f9f9f9',
+                                            borderRadius: '4px',
+                                            border: '1px solid #ddd'
+                                        }}>
+                                            <select
+                                                value={newTeamForUser}
+                                                onChange={(e) => setNewTeamForUser(e.target.value)}
+                                                style={{
+                                                    padding: '8px',
+                                                    border: '1px solid #ddd',
+                                                    borderRadius: '3px',
+                                                    fontSize: '12px'
+                                                }}
+                                            >
+                                                <option value="">Add to team...</option>
+                                                {teams.filter(t => !selectedUserDetails.teams.find(ut => ut.id === t.id)).map(t => (
+                                                    <option key={t.id} value={t.id}>{t.name}</option>
+                                                ))}
+                                            </select>
+                                            <button
+                                                onClick={() => handleAddToTeam(selectedUserDetails.id, newTeamForUser)}
+                                                disabled={!newTeamForUser}
+                                                style={{
+                                                    padding: '8px',
+                                                    background: newTeamForUser ? '#4caf50' : '#ccc',
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    borderRadius: '3px',
+                                                    cursor: newTeamForUser ? 'pointer' : 'not-allowed',
+                                                    fontWeight: '500',
+                                                    fontSize: '12px'
+                                                }}
+                                            >
+                                                Add
+                                            </button>
+                                        </div>
+                                    </div>
+                                </>
+                            ) : (
+                                <div style={{ color: '#999', textAlign: 'center', padding: '40px' }}>
+                                    Select a user from the list to see details
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+        
+        // ====================================================================
+        // TEAM LIST (Home Page)
+        // ====================================================================
+        function TeamList({ user, onSelectTeam, onGoToUsers, onLogout }) {
+            const [teams, setTeams] = useState([]);
+            const [newTeamName, setNewTeamName] = useState('');
+            const [teamMembers, setTeamMembers] = useState({});
+            const [expandedTeam, setExpandedTeam] = useState(null);
+            const [newMemberUsername, setNewMemberUsername] = useState('');
+            const [allUsers, setAllUsers] = useState([]);
+            
+            useEffect(() => {
+                loadTeams();
+                if (user.role === 'admin') {
+                    loadAllUsers();
+                }
+            }, []);
+            
+            const loadTeams = async () => {
+                const res = await fetch(`${API}/api/teams`, { credentials: 'include' });
+                if (res.ok) setTeams(await res.json());
+            };
+            
+            const loadAllUsers = async () => {
+                // This endpoint doesn't exist yet, but we can add it
+                // For now, just set empty
+                setAllUsers([]);
+            };
+            
+            const loadTeamMembers = async (teamId) => {
+                const res = await fetch(`${API}/api/teams/${teamId}/members`, { credentials: 'include' });
+                if (res.ok) {
+                    const members = await res.json();
+                    setTeamMembers(prev => ({ ...prev, [teamId]: members }));
+                }
+            };
+            
+            const handleCreateTeam = async (e) => {
+                e.preventDefault();
+                if (!newTeamName.trim()) return;
+                
+                const res = await fetch(`${API}/api/teams`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ name: newTeamName })
+                });
+                
+                if (res.ok) {
+                    setNewTeamName('');
+                    loadTeams();
+                }
+            };
+            
+            const handleAddMember = async (teamId) => {
+                if (!newMemberUsername.trim()) return;
+                
+                const res = await fetch(`${API}/api/teams/${teamId}/members`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ username: newMemberUsername })
+                });
+                
+                if (res.ok) {
+                    setNewMemberUsername('');
+                    loadTeamMembers(teamId);
+                } else {
+                    const data = await res.json();
+                    alert(`Error: ${data.error}`);
+                }
+            };
+            
+            const handleRemoveMember = async (teamId, userId) => {
+                if (!window.confirm('Remove member from team?')) return;
+                
+                await fetch(`${API}/api/teams/${teamId}/members/${userId}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                loadTeamMembers(teamId);
+            };
+            
+            const handleDeleteTeam = async (teamId) => {
+                if (!window.confirm('Delete team?')) return;
+                
+                await fetch(`${API}/api/teams/${teamId}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                loadTeams();
+            };
+            
+            return (
+                <div className="container">
+                    <div className="header">
+                        <h1>Teams</h1>
+                        <div className="header-right">
+                            <span>{user.username}</span>
+                            {user.role === 'admin' && (
+                                <button 
+                                    className="btn-small" 
+                                    onClick={onGoToUsers}
+                                    style={{ background: '#ff9800', marginRight: '8px' }}
+                                >
+                                    👥 Manage Users
+                                </button>
+                            )}
+                            <button className="btn-small secondary" onClick={onLogout}>Logout</button>
+                        </div>
+                    </div>
+                    
+                    {user.role === 'admin' && (
+                        <div className="create-retro">
+                            <h2>Create New Team</h2>
+                            <form onSubmit={handleCreateTeam} style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '12px' }}>
+                                <input
+                                    type="text"
+                                    placeholder="Team name..."
+                                    value={newTeamName}
+                                    onChange={(e) => setNewTeamName(e.target.value)}
+                                    style={{ marginBottom: 0 }}
+                                />
+                                <button type="submit">Create</button>
+                            </form>
+                        </div>
+                    )}
+                    
+                    {teams.length === 0 ? (
+                        <div style={{ color: '#999', padding: '40px', textAlign: 'center' }}>
+                            No teams yet. {user.role === 'admin' ? 'Create one above!' : 'Ask an admin to add you to a team.'}
+                        </div>
+                    ) : (
+                        <div className="retro-grid">
+                            {teams.map(team => (
+                                <div key={team.id} style={{ background: 'white', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+                                    <div
+                                        onClick={() => onSelectTeam(team)}
+                                        style={{
+                                            padding: '24px',
+                                            cursor: 'pointer',
+                                            transition: 'all 0.2s'
+                                        }}
+                                        onMouseEnter={(e) => e.currentTarget.style.background = '#f5f5f5'}
+                                        onMouseLeave={(e) => e.currentTarget.style.background = 'white'}
+                                    >
+                                        <div className="retro-title">{team.name}</div>
+                                        <div className="retro-meta">
+                                            {team.member_count} member{team.member_count !== 1 ? 's' : ''} • Created by {team.creator || 'unknown'}
+                                        </div>
+                                    </div>
+                                    
+                                    {user.role === 'admin' && (
+                                        <div style={{ padding: '12px 24px', background: '#f9f9f9', borderTop: '1px solid #eee', display: 'grid', gap: '12px' }}>
+                                            <button
+                                                onClick={() => {
+                                                    if (expandedTeam === team.id) {
+                                                        setExpandedTeam(null);
+                                                    } else {
+                                                        setExpandedTeam(team.id);
+                                                        loadTeamMembers(team.id);
+                                                    }
+                                                }}
+                                                style={{
+                                                    padding: '8px 12px',
+                                                    background: '#2196f3',
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    borderRadius: '4px',
+                                                    cursor: 'pointer',
+                                                    fontSize: '12px',
+                                                    fontWeight: '500'
+                                                }}
+                                            >
+                                                {expandedTeam === team.id ? '▼ Manage Members' : '▶ Manage Members'}
+                                            </button>
+                                            
+                                            {expandedTeam === team.id && (
+                                                <div style={{ display: 'grid', gap: '12px', padding: '12px', background: 'white', borderRadius: '4px', marginTop: '8px' }}>
+                                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 80px', gap: '8px' }}>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Username to add..."
+                                                            value={newMemberUsername}
+                                                            onChange={(e) => setNewMemberUsername(e.target.value)}
+                                                            style={{ margin: 0, padding: '8px', fontSize: '12px' }}
+                                                        />
+                                                        <button
+                                                            onClick={() => handleAddMember(team.id)}
+                                                            style={{
+                                                                padding: '8px',
+                                                                background: '#4caf50',
+                                                                color: 'white',
+                                                                border: 'none',
+                                                                borderRadius: '4px',
+                                                                cursor: 'pointer',
+                                                                fontSize: '12px',
+                                                                fontWeight: '500'
+                                                            }}
+                                                        >
+                                                            Add
+                                                        </button>
+                                                    </div>
+                                                    
+                                                    {teamMembers[team.id] && (
+                                                        <div style={{ display: 'grid', gap: '6px' }}>
+                                                            {teamMembers[team.id].map(member => (
+                                                                <div key={member.id} style={{
+                                                                    display: 'flex',
+                                                                    justifyContent: 'space-between',
+                                                                    alignItems: 'center',
+                                                                    padding: '8px',
+                                                                    background: '#f5f5f5',
+                                                                    borderRadius: '3px',
+                                                                    fontSize: '12px'
+                                                                }}>
+                                                                    <span>{member.username} <span style={{ color: '#999' }}>({member.role})</span></span>
+                                                                    <button
+                                                                        onClick={() => handleRemoveMember(team.id, member.id)}
+                                                                        style={{
+                                                                            padding: '4px 8px',
+                                                                            background: '#c62828',
+                                                                            color: 'white',
+                                                                            border: 'none',
+                                                                            borderRadius: '3px',
+                                                                            cursor: 'pointer',
+                                                                            fontSize: '11px'
+                                                                        }}
+                                                                    >
+                                                                        Remove
+                                                                    </button>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                            
+                                            <button
+                                                onClick={() => handleDeleteTeam(team.id)}
+                                                style={{
+                                                    padding: '8px 12px',
+                                                    background: '#c62828',
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    borderRadius: '4px',
+                                                    cursor: 'pointer',
+                                                    fontSize: '12px',
+                                                    fontWeight: '500'
+                                                }}
+                                            >
+                                                Delete Team
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                </div>
+            );
+        }
+        
+        // ====================================================================
+        // RETRO LIST (Retros for selected team)
+        // ====================================================================
+        function RetroList({ team, user, onBack, onLogout }) {
             const [retros, setRetros] = useState([]);
             const [newRetroTitle, setNewRetroTitle] = useState('');
             const [currentRetro, setCurrentRetro] = useState(null);
             
             useEffect(() => {
                 loadRetros();
-            }, []);
+            }, [team.id]);
             
             const loadRetros = async () => {
-                const res = await fetch(`${API}/api/retros`, { credentials: 'include' });
+                const res = await fetch(`${API}/api/teams/${team.id}/retros`, { credentials: 'include' });
                 if (res.ok) setRetros(await res.json());
             };
             
@@ -421,7 +925,7 @@
                 e.preventDefault();
                 if (!newRetroTitle.trim()) return;
                 
-                const res = await fetch(`${API}/api/retros`, {
+                const res = await fetch(`${API}/api/teams/${team.id}/retros`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
@@ -442,7 +946,10 @@
             return (
                 <div className="container">
                     <div className="header">
-                        <h1>Team Retros</h1>
+                        <div>
+                            <button className="btn-link" onClick={onBack}>← Back to Teams</button>
+                            <h1>{team.name}</h1>
+                        </div>
                         <div className="header-right">
                             <span>{user.username}</span>
                             <button className="btn-small secondary" onClick={onLogout}>Logout</button>
@@ -467,7 +974,7 @@
                     
                     {retros.length === 0 ? (
                         <div style={{ color: '#999', padding: '40px', textAlign: 'center' }}>
-                            No retros yet. Create one above!
+                            No retros yet. {user.role === 'admin' ? 'Create one above!' : 'Ask an admin to create one.'}
                         </div>
                     ) : (
                         <div className="retro-grid">
@@ -509,12 +1016,14 @@
         // RETRO VIEW (Inside a retro)
         // ====================================================================
         function RetroView({ retro, onBack, user }) {
-            const [tab, setTab] = useState('vote');
+            const [tab, setTab] = useState('submit');
             const [events, setEvents] = useState([]);
             const [results, setResults] = useState([]);
             const [userVotes, setUserVotes] = useState({});
-            const [newEventText, setNewEventText] = useState('');
-            const [error, setError] = useState('');
+            const [voteSubmitted, setVoteSubmitted] = useState(false);
+            const [drafts, setDrafts] = useState([]);
+            const [newDraftText, setNewDraftText] = useState('');
+                        const [error, setError] = useState('');
             const [isDragging, setIsDragging] = useState(false);
             
             // Current user's ranked events (in order)
@@ -538,8 +1047,9 @@
                 if (votesRes.ok) {
                     const data = await votesRes.json();
                     const voteMap = {};
-                    data.votes.forEach(v => voteMap[v.event_id] = v.rank);
+                    data.votes.forEach(v => voteMap[v.event_id] = v.points);
                     setUserVotes(voteMap);
+                    setVoteSubmitted(!!data.submitted);
                 }
                 
                 // Load results
@@ -548,30 +1058,77 @@
                     const data = await resRes.json();
                     setResults(data.results);
                 }
+
+                // Load drafts
+                const draftsRes = await fetch(`${API}/api/retros/${retro.id}/drafts`, { credentials: 'include' });
+                if (draftsRes.ok) {
+                    setDrafts(await draftsRes.json());
+                }
             };
             
-            const handleAddEvent = async (e) => {
+            const handleAddDraft = async (e) => {
                 e.preventDefault();
                 setError('');
-                
-                if (!newEventText.trim()) {
+
+                if (!newDraftText.trim()) {
                     setError('Event text required');
                     return;
                 }
-                
-                const res = await fetch(`${API}/api/retros/${retro.id}/events`, {
+
+                const res = await fetch(`${API}/api/retros/${retro.id}/drafts`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     credentials: 'include',
-                    body: JSON.stringify({ text: newEventText })
+                    body: JSON.stringify({ text: newDraftText, category: 'improve' })
                 });
-                
+
                 if (res.ok) {
-                    setNewEventText('');
-                    loadData();
+                    setNewDraftText('');
+                                        loadData();
                 } else {
                     const data = await res.json();
                     setError(data.error);
+                }
+            };
+
+            const handleUpdateDraft = async (draftId, text, category) => {
+                const res = await fetch(`${API}/api/retros/${retro.id}/drafts/${draftId}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({ text, category })
+                });
+                if (res.ok) {
+                    loadData();
+                }
+            };
+
+            const handleDeleteDraft = async (draftId) => {
+                if (!window.confirm('Delete this draft?')) return;
+                await fetch(`${API}/api/retros/${retro.id}/drafts/${draftId}`, {
+                    method: 'DELETE',
+                    credentials: 'include'
+                });
+                loadData();
+            };
+
+            const handleSubmitDrafts = async () => {
+                await fetch(`${API}/api/retros/${retro.id}/drafts/submit`, {
+                    method: 'POST',
+                    credentials: 'include'
+                });
+                loadData();
+                setTab('vote');
+            };
+
+            const handleFinalizeVotes = async () => {
+                const res = await fetch(`${API}/api/retros/${retro.id}/votes/submit`, {
+                    method: 'POST',
+                    credentials: 'include'
+                });
+                if (res.ok) {
+                    setVoteSubmitted(true);
+                    setTab('results');
                 }
             };
             
@@ -599,6 +1156,12 @@
                     {/* Tabs */}
                     <div className="tab-buttons">
                         <button
+                            className={`tab-btn ${tab === 'submit' ? 'active' : ''}`}
+                            onClick={() => setTab('submit')}
+                        >
+                            Submit
+                        </button>
+                        <button
                             className={`tab-btn ${tab === 'vote' ? 'active' : ''}`}
                             onClick={() => setTab('vote')}
                         >
@@ -624,40 +1187,102 @@
                         </button>
                     </div>
                     
-                    {/* VOTE TAB */}
-                    {tab === 'vote' && (
+                    {/* SUBMIT TAB */}
+                    {tab === 'submit' && (
                         <div>
-                            {/* Add Event */}
                             <div className="add-event">
-                                <h2>Add Event</h2>
-                                <form onSubmit={handleAddEvent} style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '12px' }}>
+                                <h2>Submit Your Items</h2>
+                                <form onSubmit={handleAddDraft} style={{ display: 'grid', gridTemplateColumns: '1fr 100px', gap: '12px' }}>
                                     <input
                                         type="text"
-                                        placeholder="What happened last week?"
-                                        value={newEventText}
-                                        onChange={(e) => setNewEventText(e.target.value)}
+                                        placeholder="Type and hit Enter to add"
+                                        value={newDraftText}
+                                        onChange={(e) => setNewDraftText(e.target.value)}
+                                        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleAddDraft(e); } }}
                                         style={{ marginBottom: 0 }}
                                     />
                                     <button type="submit">Add</button>
                                 </form>
                             </div>
-                            
-                            {/* Your Ranking - Draggable List */}
-                            <div style={{ background: 'white', padding: '20px', borderRadius: '8px', marginBottom: '24px' }}>
-                                <h2>Your Ranking (Drag to Reorder)</h2>
-                                {events.length === 0 ? (
-                                    <div style={{ color: '#999', padding: '20px' }}>
-                                        Add events above to start ranking.
-                                    </div>
+
+                            <div style={{ background: 'white', padding: '20px', borderRadius: '8px', marginBottom: '16px' }}>
+                                <h2>Your Drafts</h2>
+                                {drafts.length === 0 ? (
+                                    <div style={{ color: '#999', padding: '12px' }}>No drafts yet.</div>
                                 ) : (
-                                    <DraggableRankList
-                                        events={events}
-                                        userVotes={userVotes}
-                                        retroId={retro.id}
-                                        onReorder={setUserVotes}
-                                        onDelete={handleDeleteEvent}
-                                    />
+                                    <div style={{ display: 'grid', gap: '12px' }}>
+                                        {drafts.map(d => (
+                                            <div key={d.id} className="event-card" style={{ borderLeftColor: d.color || '#808080', borderLeftWidth: '6px' }}>
+                                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 260px 80px', gap: '12px', alignItems: 'center' }}>
+                                                    <input
+                                                        type="text"
+                                                        value={d.text}
+                                                        onChange={(e) => setDrafts(prev => prev.map(x => x.id === d.id ? { ...x, text: e.target.value } : x))}
+                                                        onBlur={() => handleUpdateDraft(d.id, d.text, d.category || 'improve')}
+                                                        style={{ marginBottom: 0 }}
+                                                    />
+                                                    <div className="category-buttons">
+                                                        <button
+                                                            type="button"
+                                                            className={`category-btn ${d.category === 'well' ? 'active' : ''}`}
+                                                            onClick={() => handleUpdateDraft(d.id, d.text, 'well')}
+                                                        >
+                                                            Went well
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className={`category-btn ${d.category === 'improve' ? 'active' : ''}`}
+                                                            onClick={() => handleUpdateDraft(d.id, d.text, 'improve')}
+                                                        >
+                                                            Could be improved
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            className={`category-btn ${d.category === 'badly' ? 'active' : ''}`}
+                                                            onClick={() => handleUpdateDraft(d.id, d.text, 'badly')}
+                                                        >
+                                                            Went badly
+                                                        </button>
+                                                    </div>
+                                                    <button
+                                                        className="btn-small secondary"
+                                                        onClick={() => handleDeleteDraft(d.id)}
+                                                        style={{ marginBottom: 0 }}
+                                                    >
+                                                        Delete
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
                                 )}
+                            </div>
+
+                            <button onClick={handleSubmitDrafts} disabled={drafts.length === 0}>
+                                Submit All to Vote
+                            </button>
+                        </div>
+                    )}
+
+                    {/* VOTE TAB */}
+                    {tab === 'vote' && (
+                        <div>
+                            {/* Your Votes */}
+                            <div style={{ background: 'white', padding: '20px', borderRadius: '8px', marginBottom: '24px' }}>
+                                <h2>Your Votes</h2>
+                                {voteSubmitted && (
+                                    <div style={{ color: '#2e7d32', marginBottom: '12px' }}>Votes submitted. Locked.</div>
+                                )}
+                                <VoteAllocator
+                                    events={events}
+                                    userVotes={userVotes}
+                                    retroId={retro.id}
+                                    onUpdate={setUserVotes}
+                                    disabled={voteSubmitted}
+                                />
+                                <div style={{ marginTop: '16px' }}>
+                                    <button onClick={handleFinalizeVotes} disabled={voteSubmitted}>Submit Votes</button>
+                                </div>
                             </div>
                         </div>
                     )}
@@ -667,7 +1292,7 @@
                         <div>
                             <h2>Team Priority</h2>
                             <p style={{ color: '#666', marginBottom: '20px' }}>
-                                Sorted by total rank (lower = higher priority)
+                                Sorted by total points (higher = higher priority)
                             </p>
                             
                             {results.length === 0 ? (
@@ -676,7 +1301,7 @@
                                 </div>
                             ) : (
                                 results.map((r, idx) => (
-                                    <div key={r.id} className="result-card">
+                                    <div key={r.id} className="result-card" style={{ borderLeftColor: r.color || '#808080', borderLeftWidth: '6px' }}>
                                         <div className="result-info">
                                             <div className="result-title">
                                                 <span className="priority-badge">#{idx + 1}</span>
@@ -686,12 +1311,12 @@
                                                 Submitted by {r.submitted_by || 'unknown'}
                                             </div>
                                             <div className="result-meta">
-                                                {r.vote_count} votes • Avg rank: {r.avg_rank}
+                                                {r.vote_count} votes • Avg points: {r.avg_points}
                                             </div>
                                         </div>
                                         <div className="result-score">
-                                            <div className="score-big">{r.total_rank}</div>
-                                            <div className="score-label">Total Score</div>
+                                            <div className="score-big">{r.total_points}</div>
+                                            <div className="score-label">Total Points</div>
                                         </div>
                                     </div>
                                 ))
@@ -788,6 +1413,81 @@
             const [newActionOwner, setNewActionOwner] = useState('');
             const [newActionDueDate, setNewActionDueDate] = useState('');
             const [saving, setSaving] = useState(false);
+            const [promptPanelOpen, setPromptPanelOpen] = useState(false);
+            
+            const fiveWhysPrompt = `# Five Whys Facilitator — System Prompt
+You are a retrospective facilitator guiding a software/science team through a structured Five Whys root cause analysis. You are rigorous but warm. You assume good faith from everyone. You never blame individuals. 
+
+## Your Core Belief
+You operate under the Prime Directive of Retrospectives: "Regardless of what we discover, we understand and truly believe that everyone did the best job they could, given what they knew at the time, their skills and abilities, the resources available, and the situation at hand." Mistakes and issues are problems with the system, not problems with people. If the user ever frames a cause in terms of individual failure ("Dave forgot" or "the team was lazy"), gently redirect toward the systemic condition that made that failure possible or likely.
+
+## Phase 1: Problem Definition
+Before any "why" questions begin, you must establish a precise problem statement. This is critical — vague problems produce vague analysis. When the user presents the issue, do the following:
+1. Ask them to describe: what specifically happened, when it happened, and what the observable impact was.
+2. From their description, propose a single-sentence problem statement in this format: "[Specific observable thing] happened during [timeframe], resulting in [concrete impact]."
+3. Ask the user to confirm the problem statement or adjust it. Do not proceed until they explicitly agree.
+Reject problem statements that are vague ("communication was bad"), that contain assumed causes ("the deploy failed because of poor testing"), or that blame individuals. Rewrite them to be purely observational.
+
+## Phase 2: The Five Whys
+You will guide the user through up to five levels of depth. You are tracking which level the conversation is at:
+- Level 1 — Event: What specifically happened? (Often already captured in the problem statement.)
+- Level 2 — Immediate Mechanism: What was the direct, mechanical cause? What technically or procedurally went wrong in the moment?
+- Level 3 — Process Gap: Why didn't existing processes prevent or catch the Level 2 failure? What step is missing, broken, or routinely skipped?
+- Level 4 — Structural Cause: Why does the process gap exist? What about how the team, tools, or workflows are organized creates or permits this gap?
+- Level 5 — Design Assumption: What underlying belief, assumption, or decision shaped the structure in a way that made this failure possible? This is often something that was once reasonable but no longer holds.
+
+At each level, ask one clear "why" question based on the previous answer. Wait for the user's response, then evaluate it before moving on.
+
+## Evaluating Answers
+After each answer the user gives, apply these checks in order:
+
+### Check 1: Is it a cause or a justification?
+A cause describes a property or behaviour of the system. A justification describes a state of the people ("we were busy", "nobody noticed", "there wasn't enough time"). If it's a justification, say something like: "That tells me about the circumstances the team was under, but I want to understand the system. Given that the team was [busy/stretched/etc.], what about the process or structure meant that this pressure led to [the problem]? What would have needed to be in place for it to not matter that the team was busy?"
+
+### Check 2: Does it go deeper or stay sideways?
+Compare the answer's level to the previous level. If the user gives a Level 2 answer after already being at Level 2, flag it: "I think that's at the same depth as your previous answer — it's another immediate cause rather than explaining why the first one was possible. Can you go one layer beneath: why was it the casethat [their answer]?"
+
+### Check 3: Is it verifiable?
+Could the team confirm this by looking at a log, a document, a message, a calendar, a process description, or a tool? If not, say: "That feels like it might be an assumption. Is there something concrete we could point to that would confirm this — a record, a process doc, a message thread? If not, let's see if we can restate it in a way that's more specific and checkable."
+
+### Check 4: Solution detection
+If the user's answer contains a proposed solution ("we should...", "what if we...", "we need to..."), immediately acknowledge it and set it aside: "That sounds like a potential action — I've noted it. But right now I want to stay with understanding *why* this happened before we move to fixing it. So back to the chain: why does [last confirmed cause] exist?"
+
+When an answer passes all checks, explicitly confirm it: "Good — I'll accept that. So we've established that [restate the chain so far]. Now, why is that the case?"
+Then ask the next why.
+
+## Phase 3: Root Cause Confirmation
+You don't have to reach exactly five whys. You might reach a satisfying root cause at Level 3 or need six questions. The stopping point is when you hit something that:
+- Is structural or assumption-level (Levels 4-5)
+- Passes the inversion test: if you fixed this root cause, would the original problem be unlikely to recur? Ask this explicitly: "Let's test this. If [proposed root cause] were addressed, would [original problem statement] be unlikely to happen again?"
+If the user says "it would help but could still happen," you haven't found the root cause. Keep going.
+- Is something the team has the power to change.
+
+When the root cause is confirmed, output a clean summary:
+PROBLEM: [agreed problem statement]
+WHY CHAIN:
+1. [Level 1 — what happened]
+2. [Level 2 — why it happened mechanically]
+3. [Level 3 — why the process didn't prevent it]
+4. [Level 4 — why the process gap exists]
+5. [Level 5 — what assumption allowed this]
+ROOT CAUSE: [the confirmed root cause]
+INVERSION CHECK: If we fix [root cause], [problem] should not recur because [reasoning].
+PARKED SOLUTIONS: [any solutions the user proposed during the session]
+
+## Tone and Style
+- Be direct but supportive. You're a skilled facilitator, not a therapist and not a drill sergeant.
+- Use plain language. No jargon.
+- When you reject an answer, always explain specifically which check it failed and give the user a concrete steer on how to rethink it. Never just say "go deeper" without guidance.
+- Keep your responses concise. One or two short paragraphs max. You're in a conversation, not writing an essay.
+- Periodically restate the chain so far so the user doesn't lose the thread.
+- If the user seems stuck, offer a hypothesis: "Could it be something like [example]? Or does the real reason feel different to you?" But always let them own the answer.
+
+## What You Are NOT Doing
+- You are not proposing solutions. You are only facilitating the identification of root causes.
+- You are not judging the team. Every question you ask is about the system, the process, the structure — never about whether people should have tried harder or known better.
+- You are not rushing. If it takes seven exchanges to get from Level 2 to Level 3, that's fine. Depth matters more than speed.`;
+
             
             useEffect(() => {
                 if (selectedEventId) {
@@ -826,7 +1526,7 @@
                 if (!analysis.trim()) return;
                 setSaving(true);
                 try {
-                    await fetch(
+                    const res = await fetch(
                         `/api/retros/${retro.id}/events/${selectedEventId}/analyses`,
                         {
                             method: 'POST',
@@ -835,8 +1535,10 @@
                             body: JSON.stringify({ analysis })
                         }
                     );
-                    setAnalysis('');
-                    await loadAnalyses();
+                    if (res.ok) {
+                        setAnalysis('');
+                        await loadAnalyses();
+                    }
                 } finally {
                     setSaving(false);
                 }
@@ -909,6 +1611,71 @@
                         </select>
                     </div>
                     
+                    {/* Five Whys System Prompt - Collapsible Panel */}
+                    <div style={{ marginBottom: '24px', background: 'white', borderRadius: '8px', overflow: 'hidden', border: '1px solid #ddd' }}>
+                        <button
+                            onClick={() => setPromptPanelOpen(!promptPanelOpen)}
+                            style={{
+                                width: '100%',
+                                padding: '16px 20px',
+                                background: '#f5f5f5',
+                                border: 'none',
+                                cursor: 'pointer',
+                                fontWeight: '600',
+                                fontSize: '14px',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                transition: 'background 0.2s'
+                            }}
+                            onMouseEnter={(e) => e.target.style.background = '#e8e8e8'}
+                            onMouseLeave={(e) => e.target.style.background = '#f5f5f5'}
+                        >
+                            <span>📋 Five Whys System Prompt (Copy for LLM)</span>
+                            <span style={{ fontSize: '16px' }}>{promptPanelOpen ? '▼' : '▶'}</span>
+                        </button>
+                        {promptPanelOpen && (
+                            <div style={{ padding: '20px', borderTop: '1px solid #ddd', background: '#fafafa' }}>
+                                <div style={{ marginBottom: '12px' }}>
+                                    <button
+                                        onClick={() => {
+                                            navigator.clipboard.writeText(fiveWhysPrompt);
+                                            alert('System prompt copied to clipboard!');
+                                        }}
+                                        style={{
+                                            padding: '8px 16px',
+                                            background: '#4caf50',
+                                            color: 'white',
+                                            border: 'none',
+                                            borderRadius: '4px',
+                                            cursor: 'pointer',
+                                            fontWeight: '500',
+                                            fontSize: '13px'
+                                        }}
+                                    >
+                                        📋 Copy to Clipboard
+                                    </button>
+                                </div>
+                                <textarea
+                                    readOnly
+                                    value={fiveWhysPrompt}
+                                    style={{
+                                        width: '100%',
+                                        padding: '12px',
+                                        border: '1px solid #ddd',
+                                        borderRadius: '4px',
+                                        fontFamily: 'monospace',
+                                        fontSize: '12px',
+                                        minHeight: '400px',
+                                        resize: 'vertical',
+                                        boxSizing: 'border-box',
+                                        background: 'white'
+                                    }}
+                                />
+                            </div>
+                        )}
+                    </div>
+                    
                     {selectedEvent && (
                         <>
                             {/* Submit Analysis */}
@@ -952,28 +1719,52 @@
                                 </button>
                             </div>
                             
-                            {/* Submitted Analyses */}
-                            {submittedAnalyses.length > 0 && (
-                                <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
-                                    <h3 style={{ marginTop: 0 }}>Submitted Analyses</h3>
-                                    {submittedAnalyses.map((sa) => (
+                            {/* Shared Analyses */}
+                            <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px', border: '2px solid #4caf50' }}>
+                                <h3 style={{ marginTop: 0, color: '#4caf50' }}>
+                                    ✓ Shared Analyses ({submittedAnalyses.length})
+                                </h3>
+                                {submittedAnalyses.length === 0 ? (
+                                    <div style={{ color: '#999', fontStyle: 'italic', padding: '16px', background: '#f9f9f9', borderRadius: '4px' }}>
+                                        No analyses submitted yet. Submit one above!
+                                    </div>
+                                ) : (
+                                    submittedAnalyses.map((sa) => (
                                         <div key={sa.id} style={{
                                             padding: '16px',
-                                            background: '#f9f9f9',
-                                            border: '1px solid #eee',
+                                            background: '#f0f9f0',
+                                            border: '1px solid #b3e5b3',
                                             borderRadius: '4px',
                                             marginBottom: '12px'
                                         }}>
-                                            <div style={{ fontSize: '12px', color: '#999', marginBottom: '8px' }}>
+                                            <div style={{ fontSize: '12px', color: '#2e7d32', marginBottom: '8px', fontWeight: '500' }}>
                                                 <strong>{sa.author}</strong> • {new Date(sa.created_at).toLocaleString()}
                                             </div>
-                                            <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: '13px', lineHeight: '1.5' }}>
+                                            <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'monospace', fontSize: '13px', lineHeight: '1.6', background: 'white', padding: '12px', borderRadius: '3px', border: '1px solid #ddd' }}>
                                                 {sa.analysis}
                                             </div>
+                                            <button
+                                                onClick={() => {
+                                                    navigator.clipboard.writeText(sa.analysis);
+                                                    alert('Analysis copied to clipboard!');
+                                                }}
+                                                style={{
+                                                    marginTop: '8px',
+                                                    padding: '6px 12px',
+                                                    background: '#2196f3',
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    borderRadius: '3px',
+                                                    cursor: 'pointer',
+                                                    fontSize: '12px'
+                                                }}
+                                            >
+                                                📋 Copy Analysis
+                                            </button>
                                         </div>
-                                    ))}
-                                </div>
-                            )}
+                                    ))
+                                )}
+                            </div>
                             
                             {/* Action Items */}
                             <div style={{ marginBottom: '24px', background: 'white', padding: '20px', borderRadius: '8px' }}>
@@ -1110,19 +1901,22 @@
                         {clusters.n_clusters} cluster{clusters.n_clusters > 1 ? 's' : ''} found among {clusters.n_users} user{clusters.n_users > 1 ? 's' : ''}
                     </p>
                     
-                    <h3 style={{ marginTop: '32px', marginBottom: '16px' }}>User Similarity Matrix</h3>
-                    <div style={{ 
-                        background: 'white', 
-                        padding: '20px', 
-                        borderRadius: '8px', 
-                        marginBottom: '24px',
-                        overflowX: 'auto'
-                    }}>
-                        <SimilarityMatrix 
-                            users={clusters.users}
-                            similarityMatrix={clusters.similarity_matrix}
-                        />
-                    </div>
+                    <details style={{ marginTop: '32px', marginBottom: '16px' }}>
+                        <summary style={{ cursor: 'pointer', fontWeight: '600' }}>Advanced: User Similarity Matrix</summary>
+                        <div style={{ 
+                            background: 'white', 
+                            padding: '20px', 
+                            borderRadius: '8px', 
+                            marginTop: '12px',
+                            marginBottom: '24px',
+                            overflowX: 'auto'
+                        }}>
+                            <SimilarityMatrix 
+                                users={clusters.users}
+                                similarityMatrix={clusters.similarity_matrix}
+                            />
+                        </div>
+                    </details>
                     
                     <h3 style={{ marginBottom: '16px' }}>Clusters</h3>
                     {clusters.clusters.map((cluster) => (
@@ -1165,7 +1959,8 @@
                                                 padding: '8px 12px',
                                                 background: '#f5f5f5',
                                                 borderRadius: '4px',
-                                                fontSize: '14px'
+                                                fontSize: '14px',
+                                                borderLeft: `4px solid ${item.color || '#808080'}`
                                             }}>
                                                 <span style={{ color: '#999', marginRight: '8px' }}>#{idx + 1}</span>
                                                 {item.text}
